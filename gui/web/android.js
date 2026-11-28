@@ -32,4 +32,41 @@
   if (window.document && window.document.documentElement) window.document.documentElement.classList.add("android");
   window.pywebview = { platform: "android", api };
   window.dispatchEvent(new Event("pywebviewready"));
+
+  window.__burdamixShortcut = function (name) {
+    const run = () => {
+      if (typeof show !== "function" || typeof P === "undefined") {
+        setTimeout(run, 180);
+        return;
+      }
+      if (name === "search") {
+        show("home");
+        const inp = document.getElementById("link");
+        if (inp) inp.focus();
+      } else if (name === "library") {
+        show("library");
+      } else if (name === "liked_shuffle") {
+        show("library");
+        const go = () => {
+          if (typeof L !== "undefined" && typeof playList === "function") {
+            const ids = (P.tracks || []).filter(t => L.liked.has(t.id)).map(t => t.id);
+            if (ids.length) { P.shuffle = true; playList(ids, ids[Math.floor(Math.random() * ids.length)]); return; }
+          }
+          setTimeout(go, 220);
+        };
+        go();
+      } else if (name === "resume") {
+        show("library");
+        const go = () => {
+          if (typeof toggle === "function" && typeof isPlaying === "function" && P.tracks && P.tracks.length) {
+            if (!isPlaying()) toggle();
+            return;
+          }
+          setTimeout(go, 220);
+        };
+        go();
+      }
+    };
+    run();
+  };
 })();

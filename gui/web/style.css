@@ -671,7 +671,19 @@ button.card:focus-visible .disc { transform: translateX(22%) rotate(70deg); }
 .update-banner { position: fixed; top: 14px; right: 18px; z-index: 95; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 14px; background: rgba(18, 24, 20, .95); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); box-shadow: var(--shadow); max-width: min(92vw, 460px); }
 .tools-modal-card { max-width: min(94vw, 620px); max-height: 84vh; overflow: auto; }
 .wrapped-card-preview { width: 100%; max-width: 320px; border-radius: 14px; display: block; margin: 10px auto; box-shadow: var(--shadow); }
-@media (max-width: 760px) { .preview-btn, #lib-tools-btn { min-width: 42px; min-height: 42px; } .update-banner { left: 12px; right: 12px; top: calc(var(--sat, 0px) + 8px); } }
+.eq-device-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; margin-bottom: 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12.5px; }
+.eq-device-row b { display: block; font-size: 13px; }
+.pl-panel.devices { width: min(92vw, 350px); right: 16px; }
+.dev-sec { margin-top: 8px; }
+.dev-sec-title { font-weight: 600; margin-bottom: 6px; }
+.dev-item { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; text-align: left; font-size: 13px; }
+.dev-item.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface-2)); }
+.remote-bar { position: fixed; bottom: 86px; left: 50%; transform: translateX(-50%); z-index: 88; display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 999px; background: rgba(16, 22, 18, .96); border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--border)); box-shadow: var(--shadow); font-size: 13px; }
+.row-order-btns { display: inline-flex; gap: 2px; }
+.row-order-btns button { width: 28px; height: 28px; padding: 0; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; font-size: 12px; }
+.extra-folder-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); font-size: 13px; }
+.extra-folder-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) { .preview-btn, #lib-tools-btn, #pl-devices, #batch-btn, #tags-scan-incomplete { min-width: 42px; min-height: 42px; } .update-banner { left: 12px; right: 12px; top: calc(var(--sat, 0px) + 8px); } .remote-bar { bottom: calc(var(--sab, 0px) + 124px); max-width: 92vw; } .row-order-btns button { min-width: 36px; min-height: 36px; } }
 .swatches { display: grid; grid-template-columns: repeat(4, 48px); justify-content: space-between; gap: 16px 14px; }   /* 4 x 4 on a phone */
 .swatch { width: 48px; height: 48px; border-radius: 50%; border: 0; background: var(--sw); padding: 0; cursor: pointer;
   box-shadow: 0 0 0 2px var(--surface), 0 2px 8px rgba(0, 0, 0, .35); transition: transform var(--t-fast) var(--ease-out), box-shadow var(--t-fast) ease; }

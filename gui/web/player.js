@@ -46,6 +46,8 @@ const P = {
   libVirtual: null, qVirtual: null, preloadedUrl: "", history: [], prevTrackId: "",
   _lastCur: "", _lastDur: "", _lastPct: "",
   normalize: false, haptics: true, normCache: new Map(),
+  eqAutoDevice: true, eqByDevice: {}, outputDevice: { id: "default", label: "Salida predeterminada", kind: "speaker" }, sinkId: "",
+  remotePeer: null, connectPollTimer: 0, remoteStateTimer: 0,
   nativeState: { has: false, id: "", pos: -1, playing: false, positionMs: 0, durationMs: 0, updatedAt: 0 },
   recent: [],      // the ids of the songs played last, newest first (the start page of the phone layout shows them)
 };
@@ -276,6 +278,7 @@ function onBroken() {
 function hasNext() { return P.pos + 1 < P.queue.length || (P.repeat === "all" && P.queue.length > 0); }
 
 function advance(auto, skipBroken = false) {
+  if (P.remotePeer && !auto) { call("connect_command", P.remotePeer.id, "next", {}); setTimeout(pollRemoteStateOnce, 250); return; }
   if (!P.queue.length) return;
   if (usingNative() && !auto) { window.NativePlayer.next(); return; }
   if (auto && SL.mode === "song") {      // the sleep timer waits for this song to end: no crossfade into the next, no next
@@ -304,6 +307,7 @@ function goTo(position, seconds = QUICK_FADE) {
 }
 
 function previous() {
+  if (P.remotePeer) { call("connect_command", P.remotePeer.id, "prev", {}); setTimeout(pollRemoteStateOnce, 250); return; }
   if (!P.queue.length) return;
   if (usingNative()) { window.NativePlayer.previous(); return; }
   if (deck().el.currentTime > 3 || P.pos <= 0 && P.repeat !== "all") { deck().el.currentTime = 0; return; }
@@ -311,6 +315,7 @@ function previous() {
 }
 
 function toggle() {
+  if (P.remotePeer) { call("connect_command", P.remotePeer.id, "toggle", {}); setTimeout(pollRemoteStateOnce, 250); return; }
   if (!current()) return;
   P.askedAt = Date.now();     // androidmedia.js tells a pause the user asked for from one that Android did (another app took the audio)
   if (usingNative()) { window.NativePlayer.toggle(); return; }
@@ -323,6 +328,7 @@ function toggle() {
 }
 
 function seek(seconds) {
+  if (P.remotePeer) { call("connect_command", P.remotePeer.id, "seek", { pos: Math.max(0, Number(seconds) || 0) }); setTimeout(pollRemoteStateOnce, 250); return; }
   if (!current()) return;
   const dur = durationSec();
   if (!(dur > 0)) return;
@@ -341,6 +347,7 @@ function seek(seconds) {
 function setVolume(v) {
   P.volume = clamp(v, 0, 1);
   if (P.volume > 0) P.muted = false;
+  if (P.remotePeer) { call("connect_command", P.remotePeer.id, "volume", { volume: P.volume }); paintVolume(); return; }
   applyVolume(); paintVolume(); saveSoon();
 }
 
@@ -892,13 +899,16 @@ function setPulse(on) {
 
 /* ---------- panels ---------- */
 function togglePanel(which) {
-  const panels = { queue: ["#pl-queue-panel", "#pl-queue"], eq: ["#pl-eq-panel", "#pl-eq"] };
+  const panels = { queue: ["#pl-queue-panel", "#pl-queue"], eq: ["#pl-eq-panel", "#pl-eq"], devices: ["#pl-devices-panel", "#pl-devices"] };
   Object.entries(panels).forEach(([name, [panel, button]]) => {
-    const open = name === which && $(panel).classList.contains("hidden");
-    $(panel).classList.toggle("hidden", !open);
-    $(button).setAttribute("aria-expanded", open);
+    const el = $(panel), btn = $(button);
+    if (!el || !btn) return;
+    const open = name === which && el.classList.contains("hidden");
+    el.classList.toggle("hidden", !open);
+    btn.setAttribute("aria-expanded", open);
   });
   if (which === "queue") renderQueue();
+  if (which === "devices") renderDevicesPanel();
 }
 const closePanels = () => togglePanel(null);
 
@@ -1041,7 +1051,7 @@ function buildEq() {
     const slot = activeCustom();
     if (slot) slot.bands = [...P.eq.bands];                 // an own equalizer remembers what you do to it
     else P.eq.preset = EQ_PRESETS.find(p => sameBands(p.bands, P.eq.bands))?.id || "manual";
-    applyEq(); paintEq(true); saveSoon();
+    applyEq(); paintEq(true); rememberDeviceEq(); saveSoon();
   });
   $("#eq-bands").addEventListener("dblclick", ev => {
     const i = ev.target.dataset.band;
@@ -1052,7 +1062,12 @@ function buildEq() {
     const b = ev.target.closest("[data-preset]");
     if (b) choosePreset(b.dataset.preset);
   });
-  $("#eq-on").onchange = () => { P.eq.on = $("#eq-on").checked; applyEq(); paintEq(); saveSoon(); };
+  $("#eq-on").onchange = () => { P.eq.on = $("#eq-on").checked; applyEq(); paintEq(); rememberDeviceEq(); saveSoon(); };
+  if ($("#eq-auto-device")) $("#eq-auto-device").onchange = ev => { P.eqAutoDevice = !!ev.target.checked; rememberDeviceEq(); saveSoon(); };
+  if ($("#eq-bt-perm")) $("#eq-bt-perm").onclick = () => {
+    const h = window.BurdamixAndroid;
+    if (h && typeof h.requestBluetoothPermission === "function") h.requestBluetoothPermission();
+  };
   $("#eq-save").onclick = saveCurrentEq;
   $("#eq-custom").addEventListener("click", ev => {
     const rename = ev.target.closest("[data-rename]"), del = ev.target.closest("[data-del]"), pick = ev.target.closest("[data-slot]");
@@ -1063,11 +1078,66 @@ function buildEq() {
   $("#eq-custom").addEventListener("dblclick", ev => { const pick = ev.target.closest("[data-slot]"); if (pick) startRename(pick.dataset.slot); });
 }
 
+function rememberDeviceEq() {
+  if (!P.eqAutoDevice || !P.outputDevice || !P.outputDevice.id) return;
+  P.eqByDevice[P.outputDevice.id] = { on: !!P.eq.on, bands: [...P.eq.bands], preset: P.eq.preset };
+}
+
+function applyAudioOutputChange(dev, quiet = false) {
+  if (!dev || !dev.id) return;
+  const changed = P.outputDevice.id !== dev.id;
+  P.outputDevice = dev;
+  const lbl = $("#eq-device-name");
+  if (lbl) lbl.textContent = dev.label || "Salida actual";
+  const btBtn = $("#eq-bt-perm");
+  if (btBtn) {
+    const h = window.BurdamixAndroid;
+    const needBt = !!(h && dev.kind === "bluetooth" && typeof h.hasBluetoothPermission === "function" && !h.hasBluetoothPermission());
+    btBtn.classList.toggle("hidden", !needBt);
+  }
+  if (!changed || !P.eqAutoDevice) return;
+  const saved = P.eqByDevice && P.eqByDevice[dev.id];
+  if (saved && Array.isArray(saved.bands) && saved.bands.length === 10) {
+    P.eq = { on: saved.on !== false, bands: [...saved.bands], preset: saved.preset || "manual" };
+    applyEq();
+    paintEq();
+    saveSoon();
+    if (!quiet) toast(`Ecualizador aplicado para ${dev.label}.`);
+  }
+}
+
+async function refreshAudioOutputInfo(quiet = false) {
+  const h = window.BurdamixAndroid;
+  if (h && typeof h.currentAudioOutput === "function") {
+    try {
+      const dev = JSON.parse(h.currentAudioOutput() || "{}");
+      if (dev && dev.id) applyAudioOutputChange(dev, quiet);
+    } catch (e) { /* ignore */ }
+    return;
+  }
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === "function") {
+    try {
+      const list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audiooutput");
+      const active = list.find(d => d.deviceId === (P.sinkId || "default")) || list[0];
+      if (active) {
+        const label = active.label || (active.deviceId === "default" ? "Altavoces del equipo" : "Salida de audio");
+        applyAudioOutputChange({ id: `win:${active.deviceId || "default"}`, label, kind: "desktop" }, quiet);
+      }
+    } catch (e) { /* ignore */ }
+  }
+}
+window.__burdamixAudioOutput = raw => {
+  try {
+    const dev = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (dev && dev.id) applyAudioOutputChange(dev, false);
+  } catch (e) { /* ignore */ }
+};
+
 function choosePreset(id) {
   const found = EQ_PRESETS.find(p => p.id === id) || P.custom.find(c => c.id === id);
   if (!found) return;
   P.eq.preset = id; P.eq.bands = [...found.bands]; P.eq.on = true;
-  applyEq(); paintEq(); saveSoon();
+  applyEq(); paintEq(); rememberDeviceEq(); saveSoon();
 }
 
 function saveCurrentEq() {
@@ -1149,6 +1219,8 @@ function snapshot() {
   return {
     volume: P.volume, muted: P.muted, xf: P.xf, shuffle: P.shuffle, repeat: P.repeat, pulse: P.pulseOn, pulseMobile: P.pulseOn, tab: L.tab,
     eq: { on: P.eq.on, bands: P.eq.bands, preset: P.eq.preset },
+    eqAutoDevice: P.eqAutoDevice,
+    eqByDevice: P.eqByDevice,
     custom: P.custom.map(c => ({ id: c.id, name: c.name, bands: c.bands })),
     queue: P.queue.slice(0, MAX_SAVED_QUEUE), pos: P.pos, track: P.queue[P.pos] || "", recent: P.recent,
     time: isFinite(curSec) ? Math.floor(curSec) : 0,
@@ -1184,6 +1256,17 @@ function restore(saved) {
     if (slots.length >= MIN_CUSTOM) P.custom = slots;
   }
   if (P.eq.preset !== "manual" && ![...EQ_PRESETS, ...P.custom].some(p => p.id === P.eq.preset)) P.eq.preset = "manual";
+  P.eqAutoDevice = saved.eqAutoDevice !== false;
+  if ($("#eq-auto-device")) $("#eq-auto-device").checked = P.eqAutoDevice;
+  if (saved.eqByDevice && typeof saved.eqByDevice === "object") {
+    const cleanMap = {};
+    for (const [k, v] of Object.entries(saved.eqByDevice)) {
+      if (typeof k === "string" && v && bands(v.bands)) {
+        cleanMap[k.slice(0, 80)] = { on: v.on !== false, bands: bands(v.bands), preset: typeof v.preset === "string" ? v.preset : "manual" };
+      }
+    }
+    P.eqByDevice = cleanMap;
+  }
 }
 
 function restoreQueue(saved) {
@@ -1206,12 +1289,14 @@ const durationText = secs => {
    playlist keeps its own order; the other lists follow the sort chosen. */
 function visibleTracks() {
   const q = P.q.trim().toLocaleLowerCase();
-  const key = `${P.tracksVer}|${L.tab}|${L.open || ""}|${P.sort}|${q}|${P.colVer}`;
+  const folder = L.open ? "" : (L.folder || "");
+  const key = `${P.tracksVer}|${L.tab}|${L.open || ""}|${folder}|${P.sort}|${q}|${P.colVer}`;
   if (P.visCache && P.visCache.key === key && P.visCache.tracks === P.tracks && P.visCache.len === P.tracks.length) {
     return P.visCache.list;
   }
   const base = baseTracks();
-  const list = q ? base.filter(t => (t._search || (t._search = `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase())).includes(q)) : [...base];
+  const scoped = folder ? base.filter(t => (t.source_folder || "Burdamix") === folder) : base;
+  const list = q ? scoped.filter(t => (t._search || (t._search = `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase())).includes(q)) : [...scoped];
   if (!L.open) {
     const by = {
       artist: (a, b) => (!a.artist - !b.artist) || COLLATOR.compare(a.artist || "", b.artist || "") || COLLATOR.compare(a.title || "", b.title || ""),   // songs without artist go last
@@ -1325,6 +1410,16 @@ function applyLibraryTracks(tracks) {
   while (P.seen.size > MAX_SEEN) {
     const oldestKey = P.seen.keys().next().value;
     P.seen.delete(oldestKey);
+  }
+  const fSel = $("#lib-folder-filter");
+  if (fSel) {
+    const folders = [...new Set(P.tracks.map(t => t.source_folder || "Burdamix"))].sort((a, b) => a === "Burdamix" ? -1 : b === "Burdamix" ? 1 : COLLATOR.compare(a, b));
+    const showFilter = folders.length > 1;
+    fSel.classList.toggle("hidden", !showFilter);
+    if (!showFilter) L.folder = "";
+    fSel.innerHTML = '<option value="">Todas las carpetas</option>' + folders.map(fn => `<option value="${esc(fn)}">${esc(fn)}</option>`).join("");
+    fSel.value = folders.includes(L.folder) ? L.folder : "";
+    if (L.folder && !folders.includes(L.folder)) L.folder = "";
   }
 }
 
@@ -1446,16 +1541,21 @@ function confirmDialog({ title, text = "", ok, danger = false, input = null }) {
 async function deleteTracks(ids) {
   const tracks = ids.map(trackOf).filter(Boolean);
   if (!tracks.length) return;
+  const extTracks = tracks.filter(t => t.external);
+  if (extTracks.length === tracks.length) {
+    return toast("Las canciones de carpetas externas están protegidas. Quita la carpeta en Configuración o bórralas desde tu explorador.", true);
+  }
+  const extNote = extTracks.length ? ` (${extTracks.length} en carpetas externas no se borrarán)` : "";
   const one = tracks.length === 1;
   // the same song can be kept as another file (in an album and in liked/): only the one chosen goes, and the user is told
   const copies = one ? P.tracks.filter(o => o.id !== tracks[0].id && songKey(o) === songKey(tracks[0]) && tracks[0].artist) : [];
   const copyNote = copies.length ? ` Tiene ${copies.length === 1 ? "otra copia" : copies.length + " copias más"} en tu biblioteca (${[...new Set(copies.map(c => c.group || { liked: "Me gusta", track: "Canciones sueltas" }[c.kind] || "otra carpeta"))].join(", ")}) que no se borra${copies.length === 1 ? "" : "n"}.` : "";
   const ok = await confirmDialog({
     title: one ? "¿Eliminar esta canción?" : `¿Eliminar ${tracks.length} canciones?`,
-    text: onAndroid()
+    text: (onAndroid()
       ? (one ? `«${tracks[0].title}»${tracks[0].artist ? " de " + tracks[0].artist : ""} se mueve a la Papelera de Burdamix (se conserva 30 días en Configuración).${copyNote}` : "Se mueven a la Papelera de Burdamix (30 días).")
       : (one ? `«${tracks[0].title}»${tracks[0].artist ? " de " + tracks[0].artist : ""} se manda a la Papelera de Reciclaje: puedes recuperarla desde allí.${copyNote}`
-             : "Se mandan a la Papelera de Reciclaje: puedes recuperarlas desde allí."),
+             : "Se mandan a la Papelera de Reciclaje: puedes recuperarlas desde allí.")) + extNote,
     ok: onAndroid() ? "Eliminar" : "Mandar a la Papelera", danger: true,
   });
   if (!ok) return;
@@ -1511,6 +1611,7 @@ function wireLibrary() {
   };
   dropdown($("#lib-sort"));
   $("#lib-sort").onchange = ev => { P.sort = ev.target.value; renderLibrary(); };
+  if ($("#lib-folder-filter")) $("#lib-folder-filter").onchange = ev => { L.folder = ev.target.value || ""; renderLibrary(); };
 }
 
 /* A <select> opens the system's list (white, out of tune with the window): this one keeps the real select hidden and
@@ -1586,6 +1687,10 @@ function wireBar() {
   $("#pl-repeat").onclick = () => { if (window.haptic) window.haptic("light"); cycleRepeat(); };
   $("#pl-queue").onclick = ev => { ev.stopPropagation(); togglePanel("queue"); };
   $("#pl-eq").onclick = ev => { ev.stopPropagation(); togglePanel("eq"); };
+  if ($("#pl-devices")) $("#pl-devices").onclick = ev => { ev.stopPropagation(); togglePanel("devices"); };
+  if ($("#dev-pair-btn")) $("#dev-pair-btn").onclick = () => openConnectPairDialog();
+  if ($("#dev-host-pin")) $("#dev-host-pin").onclick = () => showConnectPinDialog();
+  if ($("#remote-pull-back")) $("#remote-pull-back").onclick = () => stopRemoteMode();
   $("#pl-mute").onclick = () => { P.muted = !P.muted; applyVolume(); paintVolume(); saveSoon(); };
   $("#pl-volume").oninput = ev => setVolume(+ev.target.value);
   const bar = $("#pl-progress");
@@ -1595,7 +1700,7 @@ function wireBar() {
   $("#viz-on").onchange = ev => setPulse(ev.target.checked);
   document.addEventListener("click", ev => {
     // the path is taken at the click: a button the panel redraws is already out of the page when this runs
-    const inside = ev.composedPath().some(n => n.classList && (n.classList.contains("pl-panel") || n.id === "pl-queue" || n.id === "pl-eq"));
+    const inside = ev.composedPath().some(n => n.classList && (n.classList.contains("pl-panel") || n.id === "pl-queue" || n.id === "pl-eq" || n.id === "pl-devices"));
     if (!inside) closePanels();
   });
   document.addEventListener("visibilitychange", () => {
@@ -1637,6 +1742,11 @@ const Player = {
       if (live && live.has) P.nativeState = { ...P.nativeState, ...live, updatedAt: Date.now() };
     }
     syncTickTimer();
+    refreshAudioOutputInfo(true);
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener("devicechange", () => refreshAudioOutputInfo(false));
+    }
+    startConnectLoops();
     if (await loadLibrary(true)) {
       if (usingNative() && P.nativeState.has && P.nativeState.id && trackOf(P.nativeState.id)) {
         const saved = await call("get_player");
@@ -1655,6 +1765,217 @@ const Player = {
   tracks: () => P.tracks,
   release: releaseFile,
 };
+
+/* ---------- Devices / Audio Output Switcher & LAN Connect ---------- */
+async function renderDevicesPanel() {
+  const localBox = $("#dev-local-list"), lanBox = $("#dev-lan-list");
+  if (!localBox || !lanBox) return;
+  const h = window.BurdamixAndroid;
+  if (h && typeof h.currentAudioOutput === "function") {
+    let cur = P.outputDevice;
+    try { cur = JSON.parse(h.currentAudioOutput() || "{}") || P.outputDevice; } catch (e) { /* safe */ }
+    localBox.innerHTML = `<button type="button" class="dev-item active" id="dev-android-out"><span><b>${esc(cur.label || "Salida del teléfono")}</b><br><small class="muted">Altavoz · Bluetooth · Carro · Cable</small></span><span class="badge ok">Cambiar</span></button>`;
+    $("#dev-android-out").onclick = () => {
+      if (typeof h.openAudioOutputSwitcher === "function") h.openAudioOutputSwitcher();
+    };
+  } else if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === "function") {
+    let outs = [];
+    try { outs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audiooutput"); } catch (e) { /* safe */ }
+    if (!outs.length) {
+      localBox.innerHTML = '<p class="muted small">Altavoces predeterminados del sistema.</p>';
+    } else {
+      const activeId = P.sinkId || "default";
+      localBox.innerHTML = outs.map((d, i) => `<button type="button" class="dev-item${d.deviceId === activeId ? " active" : ""}" data-sink="${esc(d.deviceId)}">
+        <span>${esc(d.label || (d.deviceId === "default" ? "Salida predeterminada" : `Salida ${i + 1}`))}</span>${d.deviceId === activeId ? '<span class="badge ok">Activa</span>' : ""}</button>`).join("");
+      $$("[data-sink]", localBox).forEach(btn => btn.onclick = async () => {
+        const sid = btn.dataset.sink;
+        P.sinkId = sid;
+        for (const deckObj of P.decks) {
+          if (deckObj && deckObj.el && typeof deckObj.el.setSinkId === "function") {
+            try { await deckObj.el.setSinkId(sid); } catch (e) { /* unsupported sink */ }
+          }
+        }
+        await refreshAudioOutputInfo(false);
+        renderDevicesPanel();
+      });
+    }
+  } else {
+    localBox.innerHTML = '<p class="muted small">Salida predeterminada.</p>';
+  }
+
+  const st = await call("connect_status");
+  if (!st || !st.enabled) {
+    lanBox.innerHTML = '<p class="muted small">Control remoto Wi‑Fi desactivado en Ajustes.</p>';
+    return;
+  }
+  const peers = st.peers || [];
+  if (!peers.length) {
+    lanBox.innerHTML = '<p class="muted small">No veo otro Burdamix abierto en este Wi‑Fi. Abre Burdamix en tu otro dispositivo o usa «Emparejar QR/PIN».</p>';
+    return;
+  }
+  lanBox.innerHTML = peers.map(p => {
+    const active = P.remotePeer && P.remotePeer.id === p.id;
+    return `<button type="button" class="dev-item${active ? " active" : ""}" data-peer="${esc(p.id)}">
+      <span><b>${esc(p.name)}</b> <small class="muted">(${p.platform === "android" ? "Móvil" : "PC"})</small></span>
+      <span class="badge ${active ? "ok" : p.paired ? "" : "warn"}">${active ? "Activo" : p.paired ? "Pasar música" : "Emparejar"}</span></button>`;
+  }).join("");
+  $$("[data-peer]", lanBox).forEach(btn => btn.onclick = () => {
+    const peer = peers.find(x => x.id === btn.dataset.peer);
+    if (!peer) return;
+    if (!peer.paired) return openConnectPairDialog(peer);
+    handoffToPeer(peer);
+  });
+}
+
+async function handoffToPeer(peer) {
+  const cur = current();
+  const queueItems = P.queue.slice(Math.max(0, P.pos), Math.max(0, P.pos) + 30).map(id => trackOf(id)).filter(Boolean);
+  const snap = {
+    track: cur,
+    queue: queueItems.length ? queueItems : (cur ? [cur] : []),
+    queue_index: 0,
+    pos: currentTimeSec(),
+    playing: isPlaying() || !!cur,
+    volume: P.volume,
+  };
+  const r = await call("connect_handoff", peer.id, snap);
+  if (!r || !r.ok) return toast((r && r.error) || "No pude transferir la reproducción.", true);
+  if (isPlaying()) toggle();
+  P.remotePeer = { id: peer.id, name: peer.name, url: peer.url };
+  $("#remote-bar-text").textContent = `Reproduciendo en ${peer.name}`;
+  $("#remote-bar").classList.remove("hidden");
+  closePanels();
+  toast(`Reproduciendo ahora en ${peer.name}.`);
+  clearInterval(P.remoteStateTimer);
+  P.remoteStateTimer = setInterval(pollRemoteStateOnce, 1500);
+}
+
+async function pollRemoteStateOnce() {
+  if (!P.remotePeer) return;
+  const st = await call("connect_remote_state", P.remotePeer.id);
+  if (!st || !st.ok) return;
+  const t = st.track;
+  if (t && t.title) $("#remote-bar-text").textContent = `${st.playing ? "▶" : "❚❚"} ${t.title} · en ${P.remotePeer.name}`;
+}
+
+function stopRemoteMode() {
+  if (!P.remotePeer) return;
+  clearInterval(P.remoteStateTimer); P.remoteStateTimer = 0;
+  P.remotePeer = null;
+  $("#remote-bar").classList.add("hidden");
+  toast("Reproducción devuelta a este dispositivo.");
+}
+
+async function showConnectPinDialog() {
+  const dlg = $("#connect-dialog");
+  if (!dlg) return;
+  const info = await call("connect_begin_pair");
+  if (!info || !info.ok) return toast((info && info.error) || "No pude iniciar emparejamiento.", true);
+  dlg.innerHTML = `<div class="dialog-card tools-modal-card">
+    <h3>Emparejar otro dispositivo</h3>
+    <p class="muted small">Escanea este QR desde Burdamix en tu otro dispositivo o escribe su dirección y el PIN de 4 dígitos (válido 2 min):</p>
+    <div class="sync-qr-box" style="justify-content:center"><img src="${info.qr_uri}" alt="QR Connect">
+      <div><div style="font-size:28px;font-weight:700;letter-spacing:4px">${esc(info.pin)}</div><div class="muted small">${esc(info.url)}</div></div></div>
+    <div class="btn-row"><button class="btn primary" id="conn-dlg-close" type="button">Cerrar</button></div>
+  </div>`;
+  dlg.classList.remove("hidden");
+  $("#conn-dlg-close").onclick = () => dlg.classList.add("hidden");
+  dlg.onclick = ev => { if (ev.target === dlg) dlg.classList.add("hidden"); };
+}
+
+function openConnectPairDialog(peer = null) {
+  const dlg = $("#connect-dialog");
+  if (!dlg) return;
+  dlg.innerHTML = `<div class="dialog-card tools-modal-card">
+    <h3>${peer ? `Emparejar con ${esc(peer.name)}` : "Emparejar dispositivo en Wi‑Fi"}</h3>
+    <p class="muted small">Introduce el PIN de 4 dígitos o escanea el QR que muestra tu otro Burdamix.</p>
+    <input id="conn-url-in" class="dialog-input" type="text" placeholder="http://192.168.x.x:puerto o burdamix-connect://…" value="${esc(peer ? peer.url : "")}">
+    <input id="conn-pin-in" class="dialog-input" type="text" maxlength="4" placeholder="PIN de 4 dígitos" style="margin-top:8px">
+    <div class="btn-row">
+      ${typeof openQrScanner === "function" && typeof canScanQr === "function" && canScanQr() ? '<button class="btn" id="conn-scan-qr" type="button">Escanear QR</button>' : ""}
+      <button class="btn" id="conn-dlg-cancel" type="button">Cancelar</button>
+      <button class="btn primary" id="conn-dlg-go" type="button">Conectar</button>
+    </div>
+  </div>`;
+  dlg.classList.remove("hidden");
+  $("#conn-dlg-cancel").onclick = () => dlg.classList.add("hidden");
+  dlg.onclick = ev => { if (ev.target === dlg) dlg.classList.add("hidden"); };
+  const sc = $("#conn-scan-qr");
+  if (sc) sc.onclick = () => openQrScanner(code => { $("#conn-url-in").value = code; dlg.classList.remove("hidden"); connectNow(code, ""); });
+  const connectNow = async (u, pin) => {
+    const r = await call("connect_pair", u, pin);
+    if (!r || !r.ok) return toast((r && r.error) || "PIN incorrecto o sin respuesta.", true);
+    dlg.classList.add("hidden");
+    toast(`Emparejado con ${r.peer.name}.`);
+    renderDevicesPanel();
+  };
+  $("#conn-dlg-go").onclick = () => connectNow($("#conn-url-in").value.trim(), $("#conn-pin-in").value.trim());
+}
+
+function applyIncomingHandoff(payload) {
+  stopRemoteMode();
+  const list = Array.isArray(payload.queue) && payload.queue.length ? payload.queue : (payload.track ? [payload.track] : []);
+  if (!list.length) return;
+  const resolvedIds = [];
+  for (const item of list) {
+    const local = P.tracks.find(t => norm(t.artist) === norm(item.artist) && norm(t.title) === norm(item.title));
+    if (local) {
+      resolvedIds.push(local.id);
+    } else if (item.stream_url) {
+      const synId = "remote:" + (item.id || Math.random().toString(36).slice(2));
+      P.seen.set(synId, {
+        id: synId, title: item.title || "Remoto", artist: item.artist || "", album: item.album || "",
+        duration: item.duration || 0, cover: !!item.cover_url, cover_url: item.cover_url || "", url: item.stream_url,
+      });
+      resolvedIds.push(synId);
+    }
+  }
+  if (!resolvedIds.length) return;
+  const target = resolvedIds[0];
+  P.original = [...resolvedIds]; P.queue = [...resolvedIds]; P.pos = 0;
+  const tr = trackOf(target);
+  if (tr && !String(tr.id).startsWith("remote:") && usingNative()) {
+    window.NativePlayer.loadQueue(P.queue, 0, payload.playing !== false, Math.max(0, Math.round((payload.pos || 0) * 1000)), P.shuffle, P.repeat);
+    trackChanged();
+  } else if (tr) {
+    startTrack(tr, 0);
+    if ((payload.pos || 0) > 1 && P.decks.length) {
+      deck().el.addEventListener("loadedmetadata", () => { try { deck().el.currentTime = payload.pos; } catch (e) {} }, { once: true });
+    }
+  }
+  renderQueue();
+  toast("Reproducción transferida a este dispositivo.");
+}
+
+function startConnectLoops() {
+  if (location.search.includes("demo") || P.connectPollTimer) return;
+  P.connectPollTimer = setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const cur = current();
+      call("connect_report_state", {
+        playing: isPlaying(),
+        pos: currentTimeSec(),
+        duration: durationSec(),
+        volume: P.volume,
+        track: cur ? { id: cur.id, title: cur.title, artist: cur.artist, album: cur.album, duration: cur.duration } : null,
+        queue_count: P.queue.length,
+      });
+      const cmds = await call("connect_poll_commands");
+      if (!Array.isArray(cmds)) return;
+      for (const cmd of cmds) {
+        if (cmd.action === "handoff") applyIncomingHandoff(cmd.payload || {});
+        else if (cmd.action === "toggle") toggle();
+        else if (cmd.action === "play") { if (!isPlaying()) toggle(); }
+        else if (cmd.action === "pause") { if (isPlaying()) toggle(); }
+        else if (cmd.action === "next") advance(false);
+        else if (cmd.action === "prev") previous();
+        else if (cmd.action === "seek") seek(Number((cmd.payload || {}).pos || 0));
+        else if (cmd.action === "volume") setVolume(Number((cmd.payload || {}).volume ?? 0.8));
+      }
+    } catch (e) { /* ignore transient network polls */ }
+  }, 2000);
+}
 
 /* A browser with ?demo has no program side: short generated tones stand in for the songs. */
 function demoPlayerApi(art) {

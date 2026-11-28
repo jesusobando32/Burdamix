@@ -103,6 +103,7 @@
         <div class="chips" id="home-chips">
           <span class="chip-note">Funciona con</span>
           <span class="pill">Canción + artista</span><span class="pill">Canción</span><span class="pill">Álbum</span><span class="pill">Playlist tuya</span>
+          <button type="button" class="chip-btn" id="batch-btn">Pegar lista de texto…</button>
         </div>
       </div>
     </section>
@@ -146,6 +147,7 @@
             <select id="lib-sort" aria-label="Ordenar">
               <option value="artist">Artista</option><option value="title">Título</option><option value="recent">Recientes</option>
             </select>
+            <select id="lib-folder-filter" class="hidden" aria-label="Filtrar por carpeta"></select>
             <button class="icon-btn" id="lib-tools-btn" type="button" title="Herramientas de biblioteca" aria-label="Herramientas de biblioteca" aria-haspopup="menu">
               <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
             </button>
@@ -210,6 +212,7 @@
             <div class="btn-row">
               <button class="btn small-btn" id="tags-pick-files">Elegir archivos…</button>
               <button class="btn small-btn" id="tags-pick-folder">Elegir carpeta…</button>
+              <button class="btn small-btn primary" id="tags-scan-incomplete" type="button">Buscar incompletas en biblioteca</button>
             </div>
           </div>
 
@@ -301,6 +304,17 @@
           <label class="switch"><input id="set-wifi-only" type="checkbox" checked><span></span></label>
         </div>
 
+        <div class="card setting diag-card" id="extra-folders-card">
+          <div class="diag-main">
+            <div class="diag-head">
+              <h2 class="h3">Carpetas adicionales de música</h2>
+              <button class="btn small-btn" id="extra-folder-add" type="button">Agregar carpeta</button>
+            </div>
+            <p class="muted">Escanea música que ya tengas en otras carpetas sin mover ni duplicar archivos. Tus descargas siguen yendo a tu carpeta principal.</p>
+            <div id="extra-folders-list" class="dup-list"></div>
+          </div>
+        </div>
+
         <div class="card setting">
           <div><h2 class="h3">Nombre de los archivos</h2>
             <p class="muted">Cómo se llaman las canciones que bajas. El artista siempre va dentro de las etiquetas, así que el reproductor lo muestra igual aunque el nombre solo tenga el título.</p>
@@ -371,6 +385,17 @@
                   <input id="sync-code-input" type="text" placeholder="O pega el código burdamix-sync://…" autocomplete="off" spellcheck="false">
                   <button class="btn small-btn" id="sync-connect-btn" type="button">Sincronizar</button>
                 </div>
+              </div>
+            </div>
+
+            <div class="card setting diag-card" id="connect-card">
+              <div class="diag-main">
+                <div class="diag-head">
+                  <h2 class="h3">Control remoto en Wi‑Fi (Dispositivos)</h2>
+                  <label class="switch" title="Permitir pasar la música entre este equipo y el teléfono en la misma red"><input id="set-lan-connect" type="checkbox" checked><span></span></label>
+                </div>
+                <p class="muted">Descubre tus dispositivos Burdamix abiertos en el mismo Wi‑Fi para mandar la música de uno a otro y controlarlos al instante.</p>
+                <div id="connect-trusted-list" class="dup-list"></div>
               </div>
             </div>
 
@@ -518,6 +543,8 @@
           <svg viewBox="0 0 24 24"><path d="M5 5h14M5 10h9M5 15h14M5 20h7"/></svg></button>
         <button class="icon-btn" id="pl-eq" type="button" aria-label="Ecualizador y crossfade" aria-expanded="false" title="Ecualizador y crossfade">
           <svg viewBox="0 0 24 24"><path d="M5 4v16M12 4v16M19 4v16"/><circle cx="5" cy="14" r="2" class="knob"/><circle cx="12" cy="8" r="2" class="knob"/><circle cx="19" cy="15" r="2" class="knob"/></svg></button>
+        <button class="icon-btn" id="pl-devices" type="button" aria-label="Dispositivos y salida de audio" aria-expanded="false" title="Dispositivos y salida de audio">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="12" height="10" rx="2"/><path d="M7 18h4"/><rect x="15" y="9" width="6" height="11" rx="1.5"/></svg></button>
         <button class="icon-btn" id="pl-queue" type="button" aria-label="Cola" aria-expanded="false" title="Cola">
           <svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h7M17 15v6l5-3z"/></svg></button>
         <button class="icon-btn" id="pl-mute" type="button" aria-label="Silenciar" title="Silenciar">
@@ -533,6 +560,11 @@
       <aside id="pl-eq-panel" class="pl-panel eq hidden" aria-label="Ecualizador">
         <div class="pl-panel-head"><h3>Ecualizador</h3>
           <label class="switch" title="Activar el ecualizador"><input id="eq-on" type="checkbox" checked><span></span></label></div>
+        <div class="eq-device-row">
+          <div><b id="eq-device-name">Salida actual</b><span class="muted small">Recordar ajuste automático en esta salida</span></div>
+          <label class="switch" title="Recordar ecualizador por dispositivo de audio"><input id="eq-auto-device" type="checkbox" checked><span></span></label>
+        </div>
+        <button class="btn small-btn hidden" id="eq-bt-perm" type="button" style="margin-bottom:8px">Permitir nombre de audífonos/carro</button>
         <div class="eq-bands" id="eq-bands"></div>
         <div class="eq-presets" id="eq-presets" role="group" aria-label="Presets"></div>
         <div class="eq-custom-head"><span class="muted small">Mis ecualizadores</span><button class="btn small-btn" id="eq-save" type="button">Guardar ajuste actual</button></div>
@@ -548,8 +580,25 @@
           </div>
         </div>
       </aside>
+      <aside id="pl-devices-panel" class="pl-panel devices hidden" aria-label="Dispositivos y salida de audio">
+        <div class="pl-panel-head"><h3>Reproducir en</h3><button class="btn small-btn" id="dev-pair-btn" type="button">Emparejar QR/PIN</button></div>
+        <div class="dev-sec">
+          <div class="muted small dev-sec-title">Salida de audio local</div>
+          <div id="dev-local-list" class="dup-list"></div>
+        </div>
+        <div class="dev-sec">
+          <div class="muted small dev-sec-title">Burdamix en este Wi‑Fi</div>
+          <div id="dev-lan-list" class="dup-list"></div>
+          <button class="btn small-btn" id="dev-host-pin" type="button" style="margin-top:8px">Mostrar PIN / QR de este dispositivo</button>
+        </div>
+      </aside>
     </footer>
   </main>
+</div>
+
+<div id="remote-bar" class="remote-bar hidden" role="status">
+  <span id="remote-bar-text">Reproduciendo en otro dispositivo</span>
+  <button class="btn small-btn primary" id="remote-pull-back" type="button">Traer aquí</button>
 </div>
 
 <div id="dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
@@ -565,6 +614,10 @@
 <div id="import-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Importar playlist"></div>
 <div id="tools-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Herramientas de biblioteca"></div>
 <div id="wrapped-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Tarjeta de resumen"></div>
+<div id="batch-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Pegar lista de canciones"></div>
+<div id="connect-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Emparejar dispositivo"></div>
+<input id="pl-cover-file" type="file" accept="image/*" hidden>
+<input id="m3u-file" type="file" accept=".m3u,.m3u8,audio/x-mpegurl" hidden>
 <div id="update-banner" class="update-banner hidden" role="status">
   <span id="update-banner-text">Hay una nueva versión disponible.</span>
   <div class="btn-row"><button class="btn small-btn primary" id="update-banner-go" type="button">Descargar</button><button class="icon-btn" id="update-banner-close" type="button" aria-label="Cerrar aviso"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>

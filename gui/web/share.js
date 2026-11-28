@@ -78,9 +78,13 @@ function openShare(group) {
     if (answer && answer.ok) toast("Tarjeta guardada. Mándala como archivo.", false, { label: "Ver carpeta", run: () => call("open_folder", answer.path.replace(/[\/][^\/]*$/, "")) });
     else if (answer && !answer.cancelled) toast((answer && answer.error) || "No pude guardar la tarjeta.", true);
   };
-  if (!onPhone()) $("#sh-m3u").onclick = async () => {
+  $("#sh-m3u").onclick = async () => {
     const answer = await call("playlist_export_m3u", group.ids, group.title);
-    if (answer && answer.ok) toast("Lista guardada. Solo sirve en este ordenador: lleva rutas de tus archivos.");
+    if (answer && answer.ok && answer.path && onPhone() && window.BurdamixAndroid && typeof window.BurdamixAndroid.shareFile === "function") {
+      window.BurdamixAndroid.shareFile(answer.path, "audio/x-mpegurl", group.title || "Playlist");
+      return;
+    }
+    if (answer && answer.ok) toast("Lista .m3u8 guardada.");
     else if (answer && !answer.cancelled) toast((answer && answer.error) || "No pude guardar la lista.", true);
   };
   $("#sh-close").onclick = close;
@@ -109,7 +113,7 @@ function openImport() {
   const close = openShareBox(box, `<div class="dialog-card sh-card"><h3>Importar una playlist</h3>
     <p class="muted small">${onPhone() ? "Pega el código que te mandaron, escanea su QR con la cámara o elige la tarjeta (la imagen)." : "Pega el código que te mandaron, o arrastra aquí la tarjeta (imagen) o elígela."}</p>
     <div class="sh-drop" id="im-drop"><textarea id="im-code" rows="4" spellcheck="false" placeholder="BURDAMIX1:…" aria-label="Código de la playlist"></textarea>
-      <div class="sh-drop-row"><button class="btn small-btn" id="im-file" type="button">Elegir tarjeta…</button>${onPhone() && canScanQr() ? '<button class="btn small-btn" id="im-scan" type="button">Escanear QR</button>' : ""}</div></div>
+      <div class="sh-drop-row"><button class="btn small-btn" id="im-file" type="button">Elegir tarjeta…</button><button class="btn small-btn" id="im-m3u" type="button">Importar .m3u8…</button>${onPhone() && canScanQr() ? '<button class="btn small-btn" id="im-scan" type="button">Escanear QR</button>' : ""}</div></div>
     <p class="sh-error" id="im-error" role="alert" hidden></p>
     <div id="im-result"></div>
     <div class="btn-row"><button class="btn" id="im-close" type="button">Cancelar</button><button class="btn primary" id="im-make" type="button" disabled>Crear playlist</button></div></div>`);
@@ -147,6 +151,31 @@ function openImport() {
       return;
     }
     const answer = await call("share_read_file"); if (answer && answer.cancelled) return; code.value = ""; showResult(answer);
+  };
+  const m3uBtn = $("#im-m3u");
+  if (m3uBtn) m3uBtn.onclick = async () => {
+    if (onPhone()) {
+      const inp = document.getElementById("m3u-file");
+      if (!inp) return;
+      inp.value = "";
+      inp.onchange = () => {
+        const f = inp.files && inp.files[0];
+        if (!f) return;
+        const r = new FileReader();
+        r.onload = async () => {
+          viaScan = false;
+          code.value = "";
+          showResult(await call("playlist_import_m3u", String(r.result || ""), f.name.replace(/\.(m3u8?|txt)$/i, "")));
+        };
+        r.readAsText(f);
+      };
+      inp.click();
+      return;
+    }
+    const ans = await call("playlist_import_m3u");
+    if (ans && ans.cancelled) return;
+    code.value = "";
+    showResult(ans);
   };
   const scan = $("#im-scan");
   if (scan) scan.onclick = () => openQrScanner(text => { viaScan = true; code.value = text; readCode(text); });
