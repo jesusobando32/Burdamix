@@ -3,6 +3,7 @@
 
 The window never blocks: long jobs (login, download) run in threads and the window asks for news with
 get_events() / get_login_state()."""
+import base64
 import json
 import os
 import re
@@ -16,24 +17,30 @@ from concurrent.futures import ThreadPoolExecutor
 import webbrowser
 from urllib.parse import urlparse
 
+import app_updates
 import collections_store
 import const
 import download_diagnostics
 import download_manager
 import downloader
 import duplicates
+import integrity
+import lan_sync
 import library
 import loudness
 import lyrics
 import login
+import playlist_sources
 import profile_backup
 import share
+import smart_mix
 import smart_playlists
 import stats_store
 import tagwriter
 import trash
 import tempdirs
 import updater
+import wrapped_card
 from apis.spotify import Spotify, SpotifyNetworkError, SpotifyRateLimited
 from apis.catalog import Catalog
 from apis.catalog_info import AlbumInfo, ArtistInfo
@@ -57,6 +64,7 @@ DEFAULT_SETTINGS = {
     "auto_lyrics": False,
     "normalize_volume": False,
     "haptics": True,
+    "wifi_only": os.environ.get("BURDAMIX_PLATFORM") == "android",
 }
 MAX_WORKERS = 8
 MAX_PLAYER_BYTES = 200_000     # what the player remembers (volume, equalizer, queue): small, so a bad value cannot grow it
@@ -127,6 +135,15 @@ class Api:
         self._smart = smart_playlists.SmartStore(os.path.join(const.data_dir(), "smart.json"))   # your smart playlists (rules, not songs)
         self._stats = stats_store.Stats(os.path.join(const.data_dir(), "plays.jsonl"))   # what you listened to, one line per listen
         self._lyrics = lyrics.Lyrics(os.path.join(const.data_dir(), "lyrics.json"))   # asked of LRCLIB once, then kept here
+        self._playlist_sources = playlist_sources.PlaylistSources(os.path.join(const.data_dir(), "playlist_sources.json"))
+        cur_ver = os.environ.get("BURDAMIX_APP_VERSION") or const.APP_VERSION
+        plat = "android" if os.environ.get("BURDAMIX_PLATFORM") == "android" else "desktop"
+        self._update_checker = app_updates.UpdateChecker(os.path.join(const.data_dir(), "updates.json"), cur_ver, platform=plat)
+        self._sync_server = None
+        self._sync_state = {"running": False, "stage": "idle", "done": 0, "total": 0, "result": None, "error": None}
+        self._sync_lock = threading.Lock()
+        self._allow_mobile_once = False
+        self._is_on_wifi = lambda: True
         self._tags = TagJobs(on_renamed=self._collections.renamed, queue_path=os.path.join(const.data_dir(), "tags_queue.json"))
         self._settings = self._load_settings()
         self._apply_settings()
@@ -179,6 +196,7 @@ class Api:
             "auto_lyrics": bool(settings.get("auto_lyrics", False)),
             "normalize_volume": bool(settings.get("normalize_volume", False)),
             "haptics": bool(settings.get("haptics", True)),
+            "wifi_only": bool(settings.get("wifi_only", os.environ.get("BURDAMIX_PLATFORM") == "android")),
         }
 
     def _downloads_dir(self):
@@ -470,7 +488,7 @@ class Api:
         counts, now = self._stats.counts(), time.time()
         smart = [{**d, "builtin": b, "ids": smart_playlists.evaluate(d, items, liked, counts, now)}
                  for b, group in ((True, smart_playlists.BUILTIN), (False, self._smart.all())) for d in group]
-        return {"liked": sorted(liked), "playlists": playlists, "smart": smart}
+        return {"liked": sorted(liked), "playlists": playlists, "smart": smart, "sources": self._playlist_sources.all_map()}
 
     def smart_save(self, definition, smart_id=None):
         """Creates (or, with its id, changes) a smart playlist of the user's. Answers {ok, id} or {ok: False, error}."""
@@ -715,6 +733,7 @@ class Api:
             items.append({
                 "key": track.resource_id, "title": track.get_title(), "artists": track.get_artist(),
                 "album": meta["album"], "seconds": round(meta["duration_ms"] / 1000), "cover": meta["image_url"],
+                "preview_url": getattr(track.song_info, "preview_url", "") or "",
                 "saved": "", "already": helper.already_downloaded(track, name, output_path),
             })
 
@@ -770,6 +789,7 @@ class Api:
     def _items(self, plan, helper, output_path, cover=None):
         return [{"key": t.resource_id, "title": t.get_title(), "artists": ", ".join(t.get_metadata()["artist"][:1]),
                  "album": t.get_metadata()["album"], "seconds": round(t.get_metadata()["duration_ms"] / 1000), "cover": cover,
+                 "preview_url": getattr(getattr(t, "song_info", None), "preview_url", "") or "",
                  "saved": "", "already": helper.already_downloaded(t, name, output_path),
                  "number": t.get_metadata()["track_num"] or None} for _i, t, name in plan]
 
@@ -914,12 +934,35 @@ class Api:
                 "already": helper.already_downloaded(track, name, output_path),
             })
 
-        view = self._new_view(spotify=spotify, tracks={t.resource_id: t for _i, t, _n in plan}, output_path=output_path, kind=kind)
+        view = self._new_view(
+            spotify=spotify,
+            tracks={t.resource_id: t for _i, t, _n in plan},
+            output_path=output_path,
+            kind=kind,
+            source_url=url or "" if kind == "playlist" else "",
+            group_name=sanitize_filename(title) if kind == "playlist" else "",
+            title=title,
+        )
         return {"kind": kind, "title": title, "cover": image, "items": items, "total": total, "folder": output_path,
                 "interludes": [t.get_title() for t in interludes], "repeated": len(repeated),
                 "limited": bool(last) and total > len(items), "view": view}
 
     # --- downloading -----------------------------------------------------------------------------------------
+
+    def _effective_wifi_ok(self):
+        if self._allow_mobile_once or os.environ.get("BURDAMIX_PLATFORM") != "android":
+            return True
+        if not self._settings.get("wifi_only", True):
+            return True
+        try:
+            return bool(self._is_on_wifi())
+        except Exception:
+            return True
+
+    def download_allow_mobile_once(self):
+        """Allow paused Android download queue to continue over mobile data for the current run."""
+        self._allow_mobile_once = True
+        return {"ok": True}
 
     def _on_track_saved_auto_lyrics(self, track, _path):
         if not self._settings.get("auto_lyrics"):
@@ -937,11 +980,12 @@ class Api:
 
     def _make_downloader(self, spotify, youtube):
         on_saved = self._on_track_saved_auto_lyrics if self._settings.get("auto_lyrics") else None
+        wifi_fn = self._effective_wifi_ok if (os.environ.get("BURDAMIX_PLATFORM") == "android" and self._settings.get("wifi_only", True)) else None
         return SpotifyDownloader(spotify, youtube, BEST_QUALITY_BPS, const.DEFAULT_MAX_LENGTH_FOR_DOWNLOAD,
                                  const.DEFAULT_MIN_VIEWS_FOR_DOWNLOAD, self._settings["workers"],
                                  skip_interludes=self._settings["skip_interludes"], on_event=self._push,
                                  name_style=self._settings["name_style"], download_manager=self._download_manager,
-                                 on_track_saved=on_saved)
+                                 on_track_saved=on_saved, wifi_check=wifi_fn)
 
     def _push(self, kind, **data):
         with self._lock:
@@ -1007,6 +1051,13 @@ class Api:
                     self._download_manager.mark_done(tid)
             if d.cancelled.is_set():
                 self._download_manager.mark_cancelled()
+            elif pending.get("kind") == "playlist" and pending.get("source_url") and pending.get("group_name"):
+                self._playlist_sources.remember(
+                    pending["group_name"],
+                    pending["source_url"],
+                    kind="playlist",
+                    title=pending.get("title", ""),
+                )
             summary["advice"] = [ADVICE[c] for c in ADVICE if any(f["category"] == c for f in summary["failed"])]
         except Exception as error:   # whatever happens, the window must hear the download ended
             summary["error"] = f"La descarga se detuvo ({type(error).__name__})."
@@ -1014,6 +1065,7 @@ class Api:
             if d is not None:
                 d.rm_tmp_folder()
             self._downloader = None
+            self._allow_mobile_once = False
             self._busy = False
             self._push("finished", **summary)
 
@@ -1473,3 +1525,225 @@ class Api:
             on_removed=self._library.forget,
         )
         return res
+
+    # --- playlist updater, smart mix, corrupt detector, wrapped card, LAN sync & updates ---------------------
+
+    def playlist_check_updates(self, group_name):
+        """Check Spotify for new songs in a previously downloaded playlist."""
+        src = self._playlist_sources.get(group_name)
+        if not src or not src.get("url"):
+            return {"ok": False, "error": "Esta playlist no tiene un enlace de Spotify guardado todavía."}
+        res = self._preview("playlist", src["url"], None)
+        if not isinstance(res, dict) or res.get("error"):
+            return {"ok": False, "error": (res or {}).get("message") or (res or {}).get("error") or "No pude consultar Spotify."}
+        new_items = [it for it in (res.get("items") or []) if not it.get("already")]
+        return {
+            "ok": True,
+            "view": res.get("view"),
+            "title": res.get("title") or group_name,
+            "total": res.get("total") or len(res.get("items") or []),
+            "new_count": len(new_items),
+            "items": new_items,
+            "folder": res.get("folder") or "",
+        }
+
+    def library_smart_mix(self, track_id, limit=30):
+        """Generate an offline ~30-track radio mix seeded from `track_id`."""
+        tracks = self._library.listing()
+        if not tracks:
+            tracks = self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+        seed = next((t for t in tracks if t.get("id") == track_id), None)
+        if not seed:
+            return {"ok": False, "error": "Esa canción ya no está en tu biblioteca.", "ids": []}
+        with_paths = [{**t, "path": self._library.path_of(t["id"]) or ""} for t in tracks]
+        seed_with_path = {**seed, "path": self._library.path_of(track_id) or ""}
+        ids = smart_mix.build_mix(
+            seed_with_path,
+            with_paths,
+            stats_events=self._stats._events(),
+            tag_reader=tagwriter.read_tags,
+            limit=limit,
+        )
+        return {"ok": True, "seed": track_id, "ids": ids}
+
+    def library_scan_corrupt(self, deep=False):
+        """Find corrupt, zero-byte, unreadable, or truncated audio files."""
+        tracks = self._library.listing()
+        if not tracks:
+            tracks = self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+        return integrity.scan_corrupt(tracks, self._library.path_of, deep=bool(deep))
+
+    def library_trash_corrupt(self, ids):
+        """Move selected corrupt files to trash and remove them from collections."""
+        root = self._downloads_dir()
+        removed = 0
+        failed = 0
+        gone_paths = []
+        for tid in ids if isinstance(ids, list) else []:
+            path = self._library.path_of(tid) if isinstance(tid, str) else None
+            if not path or not (_is_inside(root, path) or any(_is_inside(ed, path) for ed in self._extra_music_dirs())):
+                failed += 1
+                continue
+            try:
+                self._trash(path)
+                self._library.forget(path)
+                gone_paths.append(path)
+                removed += 1
+            except Exception:
+                failed += 1
+        if gone_paths:
+            self._collections.forget(gone_paths)
+        return {"ok": True, "removed": removed, "failed": failed}
+
+    def library_redownload_corrupt(self, track_id):
+        """Trash a corrupt song and re-download it into its exact folder while keeping likes and playlists."""
+        if self._busy:
+            return {"ok": False, "error": "Espera a que termine la descarga actual."}
+        old_path = self._library.path_of(track_id) if isinstance(track_id, str) else None
+        item = self._song(track_id)
+        if not old_path or not item:
+            return {"ok": False, "error": "No encontré ese archivo en tu biblioteca."}
+        root = self._downloads_dir()
+        if not (_is_inside(root, old_path) or any(_is_inside(ed, old_path) for ed in self._extra_music_dirs())):
+            return {"ok": False, "error": "Ese archivo está fuera de tu carpeta de música."}
+
+        artist = (item.get("artist") or "").strip()
+        title = (item.get("title") or "").strip() or os.path.splitext(os.path.basename(old_path))[0]
+        album = (item.get("album") or "").strip()
+        folder = os.path.dirname(old_path) + os.sep
+        query = f"{artist} {title}".strip()
+
+        song = None
+        try:
+            songs, _ = search_songs(query, 3)
+            song = songs[0] if songs else None
+        except Exception:
+            song = None
+        if song is None:
+            song = SongInfo(source="local", artist=artist, title=title, album=album)
+
+        track = TextTrack(song, asked=query)
+        helper = self._make_downloader(spotify=None, youtube=YouTube(self._settings["browser"] or None))
+        base_name = os.path.splitext(os.path.basename(old_path))[0]
+
+        self._busy = True
+        try:
+            if os.path.isfile(old_path):
+                self._trash(old_path)
+            self._library.forget(old_path)
+            ok = helper.download_track(track=track, output_path=folder, as_sub_function=False, filename=base_name)
+            if not ok:
+                return {"ok": False, "error": "No pude volver a descargar esa canción."}
+            new_path = folder + base_name + ".mp3"
+            if os.path.isfile(new_path):
+                self._collections.renamed(old_path, new_path)
+            self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+            return {"ok": True, "path": new_path, "title": title}
+        except Exception as error:
+            return {"ok": False, "error": f"Falló la descarga: {type(error).__name__}"}
+        finally:
+            self._busy = False
+
+    def _wrapped_png_bytes(self, period="month", accent="#b5ef4a"):
+        p = "year" if period == "year" else "month"
+        summary = self._stats.summary(p)
+        cover_bytes = None
+        top_artist = ((summary.get("artists") or [{}])[0]).get("artist") or ""
+        if top_artist:
+            norm_top = normalize(top_artist)
+            for t in self._library.listing():
+                if t.get("cover") and normalize(t.get("artist")) == norm_top:
+                    path = self._library.path_of(t["id"])
+                    if path:
+                        cover_bytes = tagwriter.read_cover(path)
+                        if cover_bytes:
+                            break
+        return wrapped_card.render_wrapped_card(summary, period=p, accent_hex=accent or "#b5ef4a", cover_bytes=cover_bytes)
+
+    def stats_wrapped_preview(self, period="month", accent="#b5ef4a"):
+        """Return a PNG data URI preview for the monthly/yearly Wrapped card."""
+        png = self._wrapped_png_bytes(period=period, accent=accent)
+        return {"ok": True, "data_uri": "data:image/png;base64," + base64.b64encode(png).decode("ascii")}
+
+    def stats_wrapped_card(self, period="month", accent="#b5ef4a"):
+        """Save or prepare the monthly/yearly 1080x1350 Wrapped card PNG."""
+        p = "year" if period == "year" else "month"
+        png = self._wrapped_png_bytes(period=p, accent=accent)
+        fname = f"burdamix-resumen-{'anual' if p == 'year' else 'mensual'}.png"
+        share_dir = os.environ.get("BURDAMIX_SHARE_DIR")
+        if share_dir:
+            os.makedirs(share_dir, exist_ok=True)
+            target = os.path.join(share_dir, fname)
+            with open(target, "wb") as f:
+                f.write(png)
+            return {"ok": True, "path": target, "filename": fname}
+        return self._save_as(fname, png, ("Imagen PNG (*.png)",))
+
+    def lan_sync_start(self):
+        """Start local Wi-Fi sync server and return QR SVG + connection code."""
+        if not self._library.listing():
+            self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+        if self._sync_server is None:
+            self._sync_server = lan_sync.SyncServer(
+                self._library,
+                self._collections,
+                self._smart,
+                self._stats,
+                self._lyrics,
+                lambda: self._settings,
+                self._downloads_dir,
+                apply_settings_fn=self.save_settings,
+                on_tracks_changed=lambda: self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs()),
+            )
+        return self._sync_server.start()
+
+    def lan_sync_stop(self):
+        if self._sync_server is not None:
+            self._sync_server.stop()
+            self._sync_server = None
+        return {"ok": True}
+
+    def lan_sync_run(self, qr_text, mode="full"):
+        """Run bidirectional LAN Wi-Fi synchronization against peer QR code in a background thread."""
+        with self._sync_lock:
+            if self._sync_state.get("running"):
+                return {"ok": False, "error": "Ya hay una sincronización en curso."}
+            try:
+                lan_sync.parse_sync_qr(qr_text)
+            except ValueError as err:
+                return {"ok": False, "error": str(err)}
+            self._sync_state = {"running": True, "stage": "connecting", "done": 0, "total": 0, "result": None, "error": None}
+
+        def _worker():
+            try:
+                if not self._library.listing():
+                    self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+                res = lan_sync.sync_with_peer(
+                    qr_text,
+                    "profile" if mode == "profile" else "full",
+                    self._library,
+                    self._collections,
+                    self._smart,
+                    self._stats,
+                    self._lyrics,
+                    self._settings,
+                    self._downloads_dir(),
+                    apply_settings_fn=self.save_settings,
+                    progress_cb=lambda p: self._sync_state.update(p),
+                )
+                self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+                self._sync_state.update({"running": False, "stage": "done", "result": res, "error": None})
+            except Exception as err:
+                self._sync_state.update({"running": False, "stage": "error", "error": str(err) or type(err).__name__})
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True}
+
+    def lan_sync_status(self):
+        return dict(self._sync_state)
+
+    def app_check_update(self, force=False):
+        return self._update_checker.check(force=bool(force))
+
+    def app_dismiss_update(self, tag):
+        return self._update_checker.dismiss(tag)

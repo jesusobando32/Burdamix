@@ -29,6 +29,48 @@ function wireStats() {
     const b = ev.target.closest("[data-p]");
     if (b && b.dataset.p !== ST.period) { ST.period = b.dataset.p; loadStats(); }
   });
+  const wrapBtn = $("#st-wrapped-btn");
+  if (wrapBtn) wrapBtn.onclick = () => openWrappedDialog();
+}
+
+async function openWrappedDialog(initialPeriod) {
+  const dlg = $("#wrapped-dialog");
+  if (!dlg) return;
+  const p = initialPeriod || (ST.period === "year" ? "year" : "month");
+  const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#b5ef4a";
+  dlg.innerHTML = `<div class="dialog-card tools-modal-card">
+    <h3>Tarjeta de resumen</h3>
+    <div class="btn-row" style="margin:6px 0">
+      <button class="btn small-btn${p === "month" ? " primary" : ""}" id="wr-month" type="button">Este mes</button>
+      <button class="btn small-btn${p === "year" ? " primary" : ""}" id="wr-year" type="button">Este año</button>
+    </div>
+    <p class="muted small" id="wr-status">Generando tarjeta 1080×1350…</p>
+    <img id="wr-img" class="wrapped-card-preview hidden" alt="Tarjeta de resumen">
+    <div class="btn-row"><button class="btn primary" id="wr-save" type="button" disabled>${onAndroid() ? "Compartir / guardar" : "Guardar PNG…"}</button><button class="btn" id="wr-close" type="button">Cerrar</button></div>
+  </div>`;
+  dlg.classList.remove("hidden");
+  $("#wr-close").onclick = () => dlg.classList.add("hidden");
+  dlg.onclick = ev => { if (ev.target === dlg) dlg.classList.add("hidden"); };
+  $("#wr-month").onclick = () => openWrappedDialog("month");
+  $("#wr-year").onclick = () => openWrappedDialog("year");
+  const res = await call("stats_wrapped_preview", p, accent);
+  if (res && res.ok && res.data_uri) {
+    $("#wr-img").src = res.data_uri;
+    $("#wr-img").classList.remove("hidden");
+    $("#wr-status").textContent = p === "year" ? "Resumen anual listo (1080×1350)" : "Resumen mensual listo (1080×1350)";
+    $("#wr-save").disabled = false;
+  } else {
+    $("#wr-status").textContent = "No pude generar la tarjeta.";
+  }
+  $("#wr-save").onclick = async () => {
+    const out = await call("stats_wrapped_card", p, accent);
+    if (!out || out.cancelled) return;
+    if (out.ok && out.path && onAndroid() && window.BurdamixAndroid && typeof window.BurdamixAndroid.shareFile === "function") {
+      window.BurdamixAndroid.shareFile(out.path, "image/png", "Resumen Burdamix");
+      return;
+    }
+    toast(out && out.ok ? "Tarjeta guardada." : "No pude guardar la tarjeta.", !(out && out.ok));
+  };
 }
 
 async function loadStats() {

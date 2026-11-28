@@ -146,6 +146,9 @@
             <select id="lib-sort" aria-label="Ordenar">
               <option value="artist">Artista</option><option value="title">Título</option><option value="recent">Recientes</option>
             </select>
+            <button class="icon-btn" id="lib-tools-btn" type="button" title="Herramientas de biblioteca" aria-label="Herramientas de biblioteca" aria-haspopup="menu">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+            </button>
           </div>
         </header>
         <div class="seg lib-tabs" id="lib-tabs" role="tablist" aria-label="Secciones de la biblioteca"><i class="seg-ind" id="tab-ind" aria-hidden="true"></i></div>
@@ -165,9 +168,12 @@
       <div class="scroll page stats-page">
         <h1>Estadísticas</h1>
         <p class="muted">Lo que has escuchado, solo guardado en este dispositivo.</p>
-        <div class="seg" id="st-periods" role="group" aria-label="Periodo">
-          <i class="seg-ind" aria-hidden="true"></i>
-          <button type="button" data-p="week">Semana</button><button type="button" data-p="month">Mes</button><button type="button" data-p="year">Año</button><button type="button" data-p="all">Siempre</button>
+        <div class="st-top">
+          <div class="seg" id="st-periods" role="group" aria-label="Periodo">
+            <i class="seg-ind" aria-hidden="true"></i>
+            <button type="button" data-p="week">Semana</button><button type="button" data-p="month">Mes</button><button type="button" data-p="year">Año</button><button type="button" data-p="all">Siempre</button>
+          </div>
+          <button class="btn small-btn" id="st-wrapped-btn" type="button">Crear tarjeta de resumen</button>
         </div>
         <div id="st-body"></div>
       </div>
@@ -290,6 +296,11 @@
           <div class="slider"><input id="set-workers" type="range" min="1" max="8" step="1"><output id="set-workers-out">5</output></div>
         </div>
 
+        <div class="card setting android-only" id="wifi-only-card">
+          <div><h2 class="h3">Descargar solo con Wi‑Fi</h2><p class="muted">Pausa automáticamente las descargas si pasas a datos móviles (con opción de continuar manualmente).</p></div>
+          <label class="switch"><input id="set-wifi-only" type="checkbox" checked><span></span></label>
+        </div>
+
         <div class="card setting">
           <div><h2 class="h3">Nombre de los archivos</h2>
             <p class="muted">Cómo se llaman las canciones que bajas. El artista siempre va dentro de las etiquetas, así que el reproductor lo muestra igual aunque el nombre solo tenga el título.</p>
@@ -328,87 +339,123 @@
           <select id="set-browser"></select>
         </div>
 
-        <div class="card setting">
-          <div><h2 class="h3">Actualizar yt-dlp</h2><p class="muted" id="set-ytdlp">YouTube cambia cada pocas semanas. Si una descarga falla de repente, actualiza esto.</p></div>
-          <button class="btn" id="set-update">Buscar actualización</button>
-        </div>
+        <details class="card tools-collapse" id="tools-maintenance">
+          <summary>Herramientas y mantenimiento</summary>
+          <div class="tools-collapse-body">
+            <div class="card setting diag-card" id="sync-card">
+              <div class="diag-main">
+                <div class="diag-head">
+                  <h2 class="h3">Sincronización por Wi‑Fi local</h2>
+                  <span class="badge" id="sync-badge">Listo</span>
+                </div>
+                <p class="muted" id="sync-summary">Sincroniza tus canciones nuevas, Me gusta, playlists, letras y estadísticas entre Windows y Android en el mismo Wi‑Fi.</p>
+                <div class="sync-controls" id="sync-mode-row">
+                  <label class="muted small" for="sync-mode">Qué sincronizar</label>
+                  <select id="sync-mode">
+                    <option value="full">Perfil + canciones nuevas</option>
+                    <option value="profile">Solo perfil (Me gusta, playlists, stats y letras)</option>
+                  </select>
+                </div>
+                <div class="btn-row diag-actions">
+                  <button class="btn primary" id="sync-host-btn" type="button">Mostrar QR en este dispositivo</button>
+                  <button class="btn" id="sync-scan-btn" type="button">Escanear QR / Conectar</button>
+                </div>
+                <div id="sync-qr-box" class="sync-qr-box hidden">
+                  <img id="sync-qr-img" alt="Código QR de sincronización Wi‑Fi">
+                  <div class="sync-qr-meta">
+                    <p class="muted small" id="sync-qr-hint">Escanea este QR desde Burdamix en tu otro dispositivo conectado al mismo Wi‑Fi.</p>
+                    <div class="btn-row"><button class="btn small-btn" id="sync-copy-code" type="button">Copiar código</button><button class="btn small-btn" id="sync-stop-btn" type="button">Cerrar servidor</button></div>
+                  </div>
+                </div>
+                <div class="sync-manual">
+                  <input id="sync-code-input" type="text" placeholder="O pega el código burdamix-sync://…" autocomplete="off" spellcheck="false">
+                  <button class="btn small-btn" id="sync-connect-btn" type="button">Sincronizar</button>
+                </div>
+              </div>
+            </div>
 
-        <div class="card setting diag-card" id="diag-card">
-          <div class="diag-main">
-            <div class="diag-head">
-              <h2 class="h3">Motor de descargas</h2>
-              <span class="badge" id="diag-badge">Sin comprobar</span>
+            <div class="card setting diag-card" id="backup-card">
+              <div class="diag-main">
+                <div class="diag-head">
+                  <h2 class="h3">Copia y migración de perfil</h2>
+                  <span class="badge" id="backup-badge">JSON portable</span>
+                </div>
+                <p class="muted">Exporta o fusiona tus Me gusta, playlists, listas inteligentes, estadísticas, letras y ajustes entre Windows y Android.</p>
+                <div class="btn-row diag-actions">
+                  <button class="btn" id="profile-export" type="button">Exportar perfil</button>
+                  <button class="btn primary" id="profile-import" type="button">Importar y fusionar…</button>
+                  <input id="profile-file" type="file" accept=".json,application/json" hidden>
+                </div>
+              </div>
             </div>
-            <p class="muted" id="diag-summary">Comprueba yt-dlp, FFmpeg, caché y almacenamiento local sin perder tus canciones ni listas.</p>
-            <div class="btn-row diag-actions">
-              <button class="btn" id="diag-run" type="button">Diagnosticar motor</button>
-              <button class="btn primary" id="diag-repair" type="button">Reparar motor de descargas</button>
-              <button class="btn" id="diag-clear-cache" type="button">Limpiar caché de yt-dlp</button>
-              <button class="btn" id="diag-check-updates" type="button">Comprobar actualizaciones</button>
-            </div>
-            <details class="diag-details" id="diag-details">
-              <summary>Detalles técnicos</summary>
-              <div id="diag-tech" class="muted small">Pulsa «Diagnosticar motor» para inspeccionar el estado completo.</div>
-            </details>
-          </div>
-        </div>
 
-        <div class="card setting diag-card hidden" id="trash-card">
-          <div class="diag-main">
-            <div class="diag-head">
-              <h2 class="h3">Papelera de Burdamix (30 días)</h2>
-              <span class="badge" id="trash-count">0 elementos</span>
+            <div class="card setting diag-card" id="update-card">
+              <div class="diag-main">
+                <div class="diag-head">
+                  <h2 class="h3">Actualizaciones de Burdamix</h2>
+                  <span class="badge" id="update-badge">Al día</span>
+                </div>
+                <p class="muted" id="update-summary">Comprueba si hay una versión nueva publicada en GitHub (comprobación automática cada 24 h).</p>
+                <div class="btn-row diag-actions">
+                  <button class="btn" id="app-check-update" type="button">Buscar actualizaciones</button>
+                  <button class="btn primary hidden" id="app-open-release" type="button">Descargar nueva versión</button>
+                </div>
+              </div>
             </div>
-            <p class="muted" id="trash-summary">Las canciones eliminadas aquí se conservan hasta 30 días antes de borrarse definitivamente.</p>
-            <div class="btn-row diag-actions">
-              <button class="btn" id="trash-restore" type="button">Restaurar todo</button>
-              <button class="btn danger" id="trash-empty" type="button">Vaciar papelera</button>
-            </div>
-          </div>
-        </div>
 
-        <div class="card setting diag-card hidden" id="storage-card">
-          <div class="diag-main">
-            <div class="diag-head">
-              <h2 class="h3">Almacenamiento público (Música/Burdamix)</h2>
-              <span class="badge warn" id="storage-badge">Migración disponible</span>
+            <div class="card setting">
+              <div><h2 class="h3">Actualizar yt-dlp</h2><p class="muted" id="set-ytdlp">YouTube cambia cada pocas semanas. Si una descarga falla de repente, actualiza esto.</p></div>
+              <button class="btn" id="set-update">Buscar actualización</button>
             </div>
-            <p class="muted" id="storage-summary">Hay canciones guardadas en la carpeta privada anterior que podrían perderse si desinstalas la app.</p>
-            <div class="btn-row diag-actions">
-              <button class="btn primary" id="storage-migrate" type="button">Migrar canciones a Música/Burdamix</button>
-            </div>
-          </div>
-        </div>
 
-        <div class="card setting diag-card" id="backup-card">
-          <div class="diag-main">
-            <div class="diag-head">
-              <h2 class="h3">Copia y migración de perfil</h2>
-              <span class="badge" id="backup-badge">JSON portable</span>
+            <div class="card setting diag-card" id="diag-card">
+              <div class="diag-main">
+                <div class="diag-head">
+                  <h2 class="h3">Motor de descargas</h2>
+                  <span class="badge" id="diag-badge">Sin comprobar</span>
+                </div>
+                <p class="muted" id="diag-summary">Comprueba yt-dlp, FFmpeg, caché y almacenamiento local sin perder tus canciones ni listas.</p>
+                <div class="btn-row diag-actions">
+                  <button class="btn" id="diag-run" type="button">Diagnosticar motor</button>
+                  <button class="btn primary" id="diag-repair" type="button">Reparar motor de descargas</button>
+                  <button class="btn" id="diag-clear-cache" type="button">Limpiar caché de yt-dlp</button>
+                  <button class="btn" id="diag-check-updates" type="button">Comprobar actualizaciones</button>
+                </div>
+                <details class="diag-details" id="diag-details">
+                  <summary>Detalles técnicos</summary>
+                  <div id="diag-tech" class="muted small">Pulsa «Diagnosticar motor» para inspeccionar el estado completo.</div>
+                </details>
+              </div>
             </div>
-            <p class="muted">Exporta o fusiona tus Me gusta, playlists, listas inteligentes, estadísticas, letras y ajustes entre Windows y Android.</p>
-            <div class="btn-row diag-actions">
-              <button class="btn" id="profile-export" type="button">Exportar perfil</button>
-              <button class="btn primary" id="profile-import" type="button">Importar y fusionar…</button>
-              <input id="profile-file" type="file" accept=".json,application/json" hidden>
-            </div>
-          </div>
-        </div>
 
-        <div class="card setting diag-card" id="dup-card">
-          <div class="diag-main">
-            <div class="diag-head">
-              <h2 class="h3">Detector de canciones duplicadas</h2>
-              <span class="badge" id="dup-badge">Sin analizar</span>
+            <div class="card setting diag-card hidden" id="trash-card">
+              <div class="diag-main">
+                <div class="diag-head">
+                  <h2 class="h3">Papelera de Burdamix (30 días)</h2>
+                  <span class="badge" id="trash-count">0 elementos</span>
+                </div>
+                <p class="muted" id="trash-summary">Las canciones eliminadas aquí se conservan hasta 30 días antes de borrarse definitivamente.</p>
+                <div class="btn-row diag-actions">
+                  <button class="btn" id="trash-restore" type="button">Restaurar todo</button>
+                  <button class="btn danger" id="trash-empty" type="button">Vaciar papelera</button>
+                </div>
+              </div>
             </div>
-            <p class="muted" id="dup-summary">Encuentra copias repetidas de la misma canción y envía las sobrantes a la papelera conservando Me gusta y playlists.</p>
-            <div class="btn-row diag-actions">
-              <button class="btn" id="dup-scan" type="button">Buscar duplicados</button>
-              <button class="btn danger hidden" id="dup-clean" type="button">Enviar copias a papelera</button>
+
+            <div class="card setting diag-card hidden" id="storage-card">
+              <div class="diag-main">
+                <div class="diag-head">
+                  <h2 class="h3">Almacenamiento público (Música/Burdamix)</h2>
+                  <span class="badge warn" id="storage-badge">Migración disponible</span>
+                </div>
+                <p class="muted" id="storage-summary">Hay canciones guardadas en la carpeta privada anterior que podrían perderse si desinstalas la app.</p>
+                <div class="btn-row diag-actions">
+                  <button class="btn primary" id="storage-migrate" type="button">Migrar canciones a Música/Burdamix</button>
+                </div>
+              </div>
             </div>
-            <div id="dup-list" class="dup-list"></div>
           </div>
-        </div>
+        </details>
 
         <p class="muted small about" id="about"></p>
       </div>
@@ -479,7 +526,7 @@
       </div>
 
       <aside id="pl-queue-panel" class="pl-panel queue hidden" aria-label="Cola de reproducción">
-        <div class="pl-panel-head"><h3>Cola</h3><button class="btn small-btn" id="q-clear" type="button">Vaciar</button></div>
+        <div class="pl-panel-head"><h3>Cola</h3><div class="btn-row"><button class="btn small-btn" id="q-mix" type="button">Mezcla similar</button><button class="btn small-btn" id="q-clear" type="button">Vaciar</button></div></div>
         <div id="q-list" class="q-list"></div>
       </aside>
 
@@ -516,6 +563,12 @@
 <div id="smart-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Playlist inteligente"></div>
 <div id="share-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Compartir playlist"></div>
 <div id="import-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Importar playlist"></div>
+<div id="tools-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Herramientas de biblioteca"></div>
+<div id="wrapped-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Tarjeta de resumen"></div>
+<div id="update-banner" class="update-banner hidden" role="status">
+  <span id="update-banner-text">Hay una nueva versión disponible.</span>
+  <div class="btn-row"><button class="btn small-btn primary" id="update-banner-go" type="button">Descargar</button><button class="icon-btn" id="update-banner-close" type="button" aria-label="Cerrar aviso"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+</div>
 <div id="toasts" aria-live="polite"></div>
 <script src="theme.js"></script>
 <script src="android.js"></script>

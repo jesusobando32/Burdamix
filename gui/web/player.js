@@ -1011,6 +1011,19 @@ function wireQueue() {
     moveInQueue(from, +row.dataset.i);
   });
   $("#q-clear").onclick = clearQueue;
+  const qMix = $("#q-mix");
+  if (qMix) qMix.onclick = () => { const cur = current(); if (cur) startSmartMix(cur.id); };
+}
+
+async function startSmartMix(trackId) {
+  if (!trackId) return;
+  const r = await call("library_smart_mix", trackId, 30);
+  if (!r || !r.ok || !Array.isArray(r.ids) || !r.ids.length) {
+    return toast((r && r.error) || "No pude armar la mezcla similar.", true);
+  }
+  playList(r.ids, r.ids[0]);
+  const seed = trackOf(trackId);
+  toast(`Mezcla similar desde «${seed ? seed.title : "tu canción"}» (${r.ids.length} pistas).`);
 }
 
 /* ---------- equalizer ---------- */
@@ -1352,6 +1365,9 @@ async function openLibrary() {
 const ICON_MORE = '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>';
 const ICON_PLAYLIST = '<svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h7M18 14v6M15 17h6"/></svg>';
 const ICON_MINUS = '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>';
+const ICON_MIX = '<svg viewBox="0 0 24 24"><path d="M4 17h3l3.5-5L7 7H4M14 7h6l-2-2m2 2-2 2M14 17h6l-2 2m2-2-2-2"/></svg>';
+const ICON_DUP = '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="12" height="12" rx="2"/><path d="M5 15V5h10"/></svg>';
+const ICON_WARN = '<svg viewBox="0 0 24 24"><path d="M12 8v5M12 16.5h.01"/><path d="M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>';
 const ICON_TRASH ='<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
 
 function closeMenu() { const menu = $("#ctx"); if (menu) menu.remove(); }
@@ -1389,6 +1405,7 @@ function openSongMenu(x, y, ids) {
   // On a phone the row's own buttons (next, add, tags) are hidden: everything goes through this menu, so everything is here too
   const items = ids.length === 1
     ? [{ label: "Reproducir a continuación", icon: ICON_NEXT, run: () => enqueue(ids[0], true) }, { label: "Añadir a la cola", icon: ICON_ADD, run: () => enqueue(ids[0], false) },
+       { label: "Crear mezcla similar", icon: ICON_MIX, run: () => startSmartMix(ids[0]) },
        { label: "Completar etiquetas…", icon: ICON_TAG, run: () => sendToTags(ids) }, { sep: true }]
     : [{ label: "Añadir a la cola", icon: ICON_ADD, run: () => ids.forEach(id => enqueue(id, false)) }, { sep: true }];
   items.push({ label: "Añadir a playlist…", icon: ICON_PLAYLIST, run: () => openPlaylistMenu(x, y, ids) });
@@ -1483,6 +1500,15 @@ function wireLibrary() {
   let timer = 0;
   $("#lib-q").oninput = ev => { clearTimeout(timer); timer = setTimeout(() => { P.q = ev.target.value; renderLibrary(); }, 120); };
   $("#lib-folder").onclick = async () => { if (!(await call("open_folder"))) toast("No pude abrir la carpeta de descargas.", true); };
+  const toolsBtn = $("#lib-tools-btn");
+  if (toolsBtn) toolsBtn.onclick = ev => {
+    ev.stopPropagation();
+    const r = toolsBtn.getBoundingClientRect();
+    openMenu(r.right - 220, r.bottom + 6, [
+      { label: "Buscar canciones duplicadas…", icon: ICON_DUP, run: () => { if (typeof openDuplicatesModal === "function") openDuplicatesModal(); } },
+      { label: "Detector de archivos dañados…", icon: ICON_WARN, run: () => { if (typeof openCorruptModal === "function") openCorruptModal(); } },
+    ]);
+  };
   dropdown($("#lib-sort"));
   $("#lib-sort").onchange = ev => { P.sort = ev.target.value; renderLibrary(); };
 }
