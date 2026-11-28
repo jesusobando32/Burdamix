@@ -41,10 +41,10 @@ android {
 // from the NDK at build time (no binary in the repository) into jniLibs, where the Android installer unpacks it.
 val libcxxDir = layout.buildDirectory.dir("generated/libcxx")
 val copyLibcxx by tasks.registering {
-    val ndk = android.ndkDirectory
     val abis = android.defaultConfig.ndk.abiFilters.toList()
     outputs.dir(libcxxDir)
     doLast {
+        val ndk = android.ndkDirectory
         val triples = mapOf("arm64-v8a" to "aarch64-linux-android", "x86_64" to "x86_64-linux-android")
         abis.forEach { abi ->
             val source = ndk.walkTopDown().first { it.name == "libc++_shared.so" && it.parentFile.name == triples.getValue(abi) }
