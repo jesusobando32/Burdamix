@@ -297,6 +297,31 @@ class DownloadManager:
                 )
                 return cur.rowcount
 
+    def list_failed(self) -> list[dict]:
+        with self._lock:
+            conn = self._ensure_conn()
+            rows = conn.execute(
+                "SELECT task_id, track_key, title, artist, output_path, error_category, error_message FROM tasks WHERE status = 'failed' ORDER BY updated_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def reorder_pending(self, task_ids: list[str]) -> int:
+        if not task_ids:
+            return 0
+        now = time.time()
+        updated = 0
+        with self._lock:
+            conn = self._ensure_conn()
+            with conn:
+                total = len(task_ids)
+                for idx, tid in enumerate(task_ids):
+                    cur = conn.execute(
+                        "UPDATE tasks SET priority = ?, updated_at = ? WHERE task_id = ? AND status IN ('pending', 'paused')",
+                        (total - idx, now, str(tid)),
+                    )
+                    updated += cur.rowcount
+        return updated
+
     def clear_finished(self) -> int:
         with self._lock:
             conn = self._ensure_conn()

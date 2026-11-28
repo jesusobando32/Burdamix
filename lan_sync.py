@@ -118,6 +118,7 @@ class SyncServer:
         apply_settings_fn=None,
         on_tracks_changed=None,
         host_ip: str | None = None,
+        playlist_covers_dir: str = "",
     ):
         self._library = library
         self._collections = collections
@@ -128,6 +129,7 @@ class SyncServer:
         self._downloads_dir_getter = downloads_dir_getter
         self._apply_settings_fn = apply_settings_fn
         self._on_tracks_changed = on_tracks_changed
+        self._playlist_covers_dir = playlist_covers_dir
         self.token = secrets.token_urlsafe(24)
         self.ip = host_ip or local_lan_ip()
         self._server = None
@@ -259,6 +261,7 @@ class SyncServer:
             self._lyrics,
             self._settings_getter(),
             downloads_dir=root,
+            playlist_covers_dir=self._playlist_covers_dir,
         )
         self._send_json(req, 200, {"ok": True, "app": "Burdamix", "schema": 1, "tracks": tracks, "profile": profile})
 
@@ -360,6 +363,7 @@ class SyncServer:
                 self._lyrics,
                 downloads_dir=self._downloads_dir_getter(),
                 apply_settings_fn=self._apply_settings_fn,
+                playlist_covers_dir=self._playlist_covers_dir,
             )
             return self._send_json(req, 200, summary)
         except ValueError as err:
@@ -389,6 +393,7 @@ def sync_with_peer(
     apply_settings_fn=None,
     progress_cb=None,
     cancel_event=None,
+    playlist_covers_dir: str = "",
 ) -> dict:
     """Connect to peer `SyncServer`, deduplicate by relpath + (artist, title), transfer missing tracks, and merge profiles."""
     base_url, token = parse_sync_qr(qr_text)
@@ -534,13 +539,14 @@ def sync_with_peer(
             lyrics,
             downloads_dir=downloads_dir,
             apply_settings_fn=apply_settings_fn,
+            playlist_covers_dir=playlist_covers_dir,
         )
         if isinstance(peer_profile, dict)
         else {"ok": True}
     )
 
     local_profile = profile_backup.export_profile(
-        library, collections, smart_store, stats, lyrics, settings, downloads_dir=downloads_dir
+        library, collections, smart_store, stats, lyrics, settings, downloads_dir=downloads_dir, playlist_covers_dir=playlist_covers_dir
     )
     profile_remote = _http_json(f"{base_url}/sync/profile", token, payload=local_profile, timeout=45.0)
 

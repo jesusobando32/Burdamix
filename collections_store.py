@@ -58,7 +58,10 @@ class Collections:
         self.unliked = set(strings(data.get("unliked")))
         for item in data.get("playlists") if isinstance(data.get("playlists"), list) else []:
             if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("name"), str):
-                self.playlists.append({"id": item["id"], "name": item["name"], "paths": strings(item.get("paths"))})
+                entry = {"id": item["id"], "name": item["name"], "paths": strings(item.get("paths"))}
+                if isinstance(item.get("cover"), str) and item["cover"]:
+                    entry["cover"] = item["cover"]
+                self.playlists.append(entry)
 
     def _save(self):
         if self._unreadable:
@@ -143,6 +146,15 @@ class Collections:
         with self._lock:
             playlist = self._playlist(playlist_id)
             playlist["paths"] = [p for p in playlist["paths"] if p != key(path)]
+            self._save()
+
+    def playlist_set_cover(self, playlist_id, cover_filename=""):
+        with self._lock:
+            playlist = self._playlist(playlist_id)
+            if cover_filename:
+                playlist["cover"] = str(cover_filename)
+            else:
+                playlist.pop("cover", None)
             self._save()
 
     # --- when files change ---

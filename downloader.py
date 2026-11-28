@@ -790,9 +790,22 @@ class SpotifyDownloader:
                 self._wifi_waiting = False
                 self._emit("wifi_wait", waiting=False)
 
+    def _wait_if_paused(self):
+        if self.download_manager is None:
+            return
+        paused_emitted = False
+        while not self.cancelled.is_set() and self.download_manager.is_paused():
+            if not paused_emitted:
+                paused_emitted = True
+                self._emit("queue_pause", paused=True)
+            time.sleep(0.35)
+        if paused_emitted:
+            self._emit("queue_pause", paused=False)
+
     def _stage_download(self, track, prepared):
         """Stage 2: download raw audio clip via yt-dlp without holding the slot during FFmpeg."""
         self._wait_for_wifi()
+        self._wait_if_paused()
         if self.cancelled.is_set():
             raise YoutubeTransientError("Descarga cancelada")
         task_id = prepared.get("task_id")

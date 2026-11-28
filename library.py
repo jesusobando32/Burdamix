@@ -119,9 +119,11 @@ class Library:
                     mtime_ns = getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000))
                     stamp = (mtime_ns, stat.st_size)
                     place = _place(scan_root, path)
+                    is_ext = scan_root != folder
+                    source_name = os.path.basename(os.path.normpath(scan_root)) or "Burdamix"
                     kept = known.get(path)
                     if kept and kept[0] == stamp:
-                        track_copy = {**kept[1], **place}
+                        track_copy = {**kept[1], **place, "external": is_ext, "source_folder": "Burdamix" if not is_ext else source_name}
                         fresh[path] = (stamp, track_copy)
                         found.append(track_copy)
                         continue
@@ -136,7 +138,7 @@ class Library:
                     track = {
                         "id": self._id(path), "path": path, "title": title, "artist": artist, "album": album,
                         "duration": duration, "cover": cover, "complete": complete, "number": number, "disc": disc,
-                        "added": stat.st_mtime, **place,
+                        "added": stat.st_mtime, "external": is_ext, "source_folder": "Burdamix" if not is_ext else source_name, **place,
                     }
                     fresh[path] = (stamp, track)
                     found.append(track)
@@ -209,9 +211,9 @@ class Library:
 
 
 class MediaServer:
-    """Serves /audio/<token>/<id> (with byte ranges, so the progress bar can jump) and /cover/<token>/<id>."""
+    """Serves /audio/<token>/<id> (with byte ranges, so the progress bar can jump), /cover/<token>/<id>, and custom playlist covers."""
 
-    def __init__(self, library, cover_cache_dir=None):
+    def __init__(self, library, cover_cache_dir=None, playlist_covers_dir=None):
         self._library = library
         self.token = secrets.token_urlsafe(16)
         self._covers = OrderedDict()
@@ -219,6 +221,7 @@ class MediaServer:
         self._max_covers = 80 if os.environ.get("BURDAMIX_PLATFORM") == "android" else COVERS_KEPT
         self._disk_writes = 0
         self._cover_cache_dir = cover_cache_dir
+        self._playlist_covers_dir = playlist_covers_dir
         self._server = None
         self._start_lock = threading.Lock()
         self.port = 0
@@ -269,10 +272,17 @@ class MediaServer:
     def cover_url(self, track_id):
         return f"http://127.0.0.1:{self.port}/cover/{self.token}/{track_id}"
 
+    def playlist_cover_url(self, filename):
+        if not filename:
+            return ""
+        return f"http://127.0.0.1:{self.port}/plcover/{self.token}/{filename}"
+
     # --- one request ---
 
     def _handle(self, request, head):
         parts = request.path.split("?")[0].strip("/").split("/")
+        if len(parts) == 3 and parts[1] == self.token and parts[0] == "plcover":
+            return self._plcover(request, parts[2], head)
         path = self._library.path_of(parts[2]) if len(parts) == 3 and parts[1] == self.token else None
         if path is None or parts[0] not in ("audio", "cover"):
             return self._empty(request, 404)
@@ -283,6 +293,29 @@ class MediaServer:
                 self._cover(request, path, head)
         except (OSError, ConnectionError):
             pass   # the page cancelled the request (skipping a song): nothing to report
+
+    def _plcover(self, request, filename, head):
+        if not self._playlist_covers_dir or "/" in filename or "\\" in filename or ".." in filename or not filename.endswith(".jpg"):
+            return self._empty(request, 404)
+        full = os.path.join(self._playlist_covers_dir, os.path.basename(filename))
+        if not os.path.isfile(full):
+            return self._empty(request, 404)
+        try:
+            with open(full, "rb") as f:
+                data = f.read()
+        except OSError:
+            return self._empty(request, 404)
+        request.send_response(200)
+        request.send_header("Content-Type", "image/jpeg")
+        request.send_header("Access-Control-Allow-Origin", "*")
+        request.send_header("Cache-Control", "max-age=3600")
+        request.send_header("Content-Length", str(len(data)))
+        request.end_headers()
+        if not head:
+            try:
+                request.wfile.write(data)
+            except OSError:
+                pass
 
     @staticmethod
     def _empty(request, status, extra=None):
