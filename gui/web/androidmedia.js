@@ -51,6 +51,10 @@
   };
 
   window.__burdamixMedia = action => {
+    if (action === "like") {
+      if (typeof refreshCollections === "function") refreshCollections();
+      return;
+    }
     if (!current()) return;
     if (action === "play") { if (!isPlaying()) toggle(); }
     else if (action === "pause") { if (isPlaying()) toggle(); }
@@ -59,6 +63,18 @@
     else if (action === "previous") previous();
     else if (action === "shuffle") setShuffle(!P.shuffle);
     else if (action.startsWith("seek:")) { const ms = Number(action.slice(5)); if (isFinite(ms)) seek(ms / 1000); }
+  };
+
+  window.__burdamixSharedText = text => {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    const input = document.getElementById("link");
+    if (typeof show === "function") show("home");
+    if (input) {
+      input.value = clean;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      if (typeof submitLink === "function") submitLink();
+    }
   };
 
   /* ---------- native Media3 player bridge ---------- */
@@ -79,6 +95,8 @@
       seek: seconds => cmd("seek", { positionMs: Math.max(0, Math.round((seconds || 0) * 1000)) }),
       setRepeat: mode => cmd("repeat", { mode }),
       setShuffle: enabled => cmd("shuffle", { enabled: !!enabled }),
+      setLiked: liked => cmd("liked", { liked: !!liked }),
+      setNormalization: (on, gainDb) => cmd("normalize", { on: !!on, gainDb: Number(gainDb) || 0 }),
       setVolume: (volume, muted, fade) => cmd("volume", { volume: +volume, muted: !!muted, fade: fade === undefined ? 1 : +fade }),
       setCrossfade: seconds => cmd("crossfade", { seconds: seconds | 0 }),
       setEqualizer: (on, bands) => cmd("eq", { on: !!on, bands: Array.isArray(bands) ? bands : [] }),

@@ -9,6 +9,14 @@
   const q = (s, r = document) => r.querySelector(s);
   const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; };
 
+  window.haptic = kind => {
+    if (typeof P !== "undefined" && P.haptics === false) return;
+    const host = window.BurdamixAndroid;
+    if (host && typeof host.haptic === "function") {
+      try { host.haptic(kind || "light"); } catch (e) { /* safe */ }
+    }
+  };
+
   const ic = {
     start: '<svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg>',
     lib: '<svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>',
@@ -197,10 +205,76 @@
     setTimeout(end, 450);
   }
   q("#mp-close").onclick = () => closeFull();
+  let miniSwipedAt = 0;
   player.addEventListener("click", ev => {
+    if (Date.now() - miniSwipedAt < 350) return;
     if (!mq.matches || isFull() || ev.target.closest("button, input, a")) return;
     openFull();
   });
+
+  // Mini-player horizontal swipe (left = next, right = previous)
+  (() => {
+    let x0 = null, y0 = 0, dx = 0;
+    player.addEventListener("touchstart", ev => {
+      if (!mq.matches || isFull() || ev.touches.length !== 1 || ev.target.closest("button, input")) { x0 = null; return; }
+      x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; dx = 0;
+    }, { passive: true });
+    player.addEventListener("touchmove", ev => {
+      if (x0 === null || !ev.touches.length) return;
+      dx = ev.touches[0].clientX - x0;
+      const dy = ev.touches[0].clientY - y0;
+      if (Math.abs(dy) > Math.abs(dx) * 1.1 && Math.abs(dy) > 12) x0 = null;
+    }, { passive: true });
+    player.addEventListener("touchend", () => {
+      if (x0 === null) return;
+      const delta = dx;
+      x0 = null;
+      if (Math.abs(delta) > 48) {
+        miniSwipedAt = Date.now();
+        window.haptic("light");
+        if (delta < 0 && typeof advance === "function") advance(false);
+        else if (delta > 0 && typeof previous === "function") previous();
+      }
+    }, { passive: true });
+  })();
+
+  // Library row swipe-right to enqueue next (Spotify-style gesture)
+  (() => {
+    const libList = q("#lib-list");
+    if (!libList) return;
+    let activeRow = null, x0 = 0, y0 = 0, dx = 0, swiping = false;
+    libList.addEventListener("touchstart", ev => {
+      if (!mq.matches || ev.touches.length !== 1 || ev.target.closest("button")) { activeRow = null; return; }
+      const row = ev.target.closest(".lib-row");
+      if (!row) { activeRow = null; return; }
+      activeRow = row; x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; dx = 0; swiping = false;
+    }, { passive: true });
+    libList.addEventListener("touchmove", ev => {
+      if (!activeRow || !ev.touches.length) return;
+      const cx = ev.touches[0].clientX - x0, cy = ev.touches[0].clientY - y0;
+      if (!swiping) {
+        if (Math.abs(cy) > 12 && Math.abs(cy) >= Math.abs(cx)) { activeRow = null; return; }
+        if (cx > 14 && cx > Math.abs(cy) * 1.5) { swiping = true; activeRow.classList.add("swiping"); }
+      }
+      if (swiping) {
+        dx = Math.max(0, Math.min(96, cx));
+        activeRow.style.transform = `translateX(${dx}px)`;
+      }
+    }, { passive: true });
+    const resetRow = () => {
+      if (!activeRow) return;
+      const row = activeRow, dist = dx, didSwipe = swiping;
+      activeRow = null; dx = 0; swiping = false;
+      row.classList.remove("swiping");
+      row.style.transform = "";
+      if (didSwipe && dist >= 64 && row.dataset.id && typeof enqueue === "function") {
+        window.haptic("confirm");
+        enqueue(row.dataset.id, true, row);
+      }
+    };
+    libList.addEventListener("touchend", resetRow, { passive: true });
+    libList.addEventListener("touchcancel", resetRow, { passive: true });
+  })();
   now.addEventListener("keydown", ev => { if ((ev.key === "Enter" || ev.key === " ") && !isFull() && ev.target === now) { ev.preventDefault(); openFull(); } });
   addEventListener("keydown", ev => {
     if (ev.key !== "Escape" || !isFull() || LY.open || q("#ctx")) return;

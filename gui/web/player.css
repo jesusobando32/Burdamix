@@ -227,6 +227,11 @@ body.has-player #toasts { bottom: 104px; }
 
 /* panels: rows and bands come in one after another */
 .q-row { animation: rise var(--t-med) var(--ease-out) both; transition: background var(--t-fast) ease, transform var(--t-med) var(--ease-out); }
+.q-sec-head { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 10px 8px 4px; }
+.q-sec-head:first-child { padding-top: 2px; }
+.q-hist { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--border); }
+.q-hist summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 6px 8px; user-select: none; }
+.q-row.hist { opacity: .72; }
 .q-row:nth-child(2) { animation-delay: 30ms; } .q-row:nth-child(3) { animation-delay: 60ms; } .q-row:nth-child(4) { animation-delay: 90ms; }
 .q-row:nth-child(5) { animation-delay: 120ms; } .q-row:nth-child(n+6) { animation-delay: 150ms; }
 .eq-band { transform-origin: bottom; animation: band-in var(--t-slow) var(--ease-out) both; }

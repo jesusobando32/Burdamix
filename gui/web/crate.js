@@ -347,9 +347,13 @@ async function refreshCollections() {
 
 /* Hearts: the program side decides what changes (a song kept as two files is liked in both). */
 async function toggleLike(id, button) {
+  if (window.haptic) window.haptic("confirm");
   const result = await call("like_toggle", id);
   if (!result || !result.ok) return toast((result && result.error) || "No pude cambiarlo.", true);
   await refreshCollections();
+  if (window.NativePlayer && typeof window.NativePlayer.setLiked === "function" && current() && current().id === id) {
+    window.NativePlayer.setLiked(!!result.liked);
+  }
   toast(result.liked ? "Añadida a Me gusta." : "Quitada de Me gusta.");
   if (result.liked && !reduced()) [$(`.lib-row[data-id="${CSS.escape(id)}"] .heart`), current() && current().id === id ? $("#pl-like") : null].forEach(el => {
     if (el) el.animate([{ transform: "scale(1)" }, { transform: "scale(1.45)" }, { transform: "scale(1)" }], { duration: 380, easing: "cubic-bezier(.23, 1, .32, 1)" });

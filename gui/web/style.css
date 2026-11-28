@@ -646,6 +646,13 @@ button.card:focus-visible .disc { transform: translateX(22%) rotate(70deg); }
 /* ---------- the colour of the interface (Settings): sixteen round tones ---------- */
 /* Fixed sizes, not aspect-ratio with a width in %: a flex parent measured the card without the circles and squeezed it over the next one. */
 .setting-colour, .setting.setting-colour { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 14px; flex: none; }   /* .setting wraps on a phone: in a column that stretched the card */
+.android-only { display: none; }
+.android .android-only { display: flex; }
+.dup-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.dup-group { padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); font-size: 13px; }
+.dup-group b { display: block; margin-bottom: 4px; }
+.dup-item { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); padding: 2px 0; }
+.dup-item.keep { color: var(--accent-text); font-weight: 500; }
 .swatches { display: grid; grid-template-columns: repeat(4, 48px); justify-content: space-between; gap: 16px 14px; }   /* 4 x 4 on a phone */
 .swatch { width: 48px; height: 48px; border-radius: 50%; border: 0; background: var(--sw); padding: 0; cursor: pointer;
   box-shadow: 0 0 0 2px var(--surface), 0 2px 8px rgba(0, 0, 0, .35); transition: transform var(--t-fast) var(--ease-out), box-shadow var(--t-fast) ease; }

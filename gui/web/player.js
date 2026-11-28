@@ -36,9 +36,10 @@ const P = {
   eq: { on: true, bands: [...FLAT], preset: "flat" },
   custom: [1, 2, 3].map(n => ({ id: "c" + n, name: "Personalizado " + n, bands: [...FLAT] })),
   seen: new Map(), q: "", sort: "artist", pulseOn: true, discId: "", swapToken: 0, armAngle: null, armLifted: true, armBusy: false, ready: false, dragging: false, errors: 0,
-  ctx: null, decks: [], active: 0, pre: null, filters: [], analyser: null, master: null,
+  ctx: null, decks: [], active: 0, pre: null, normGain: null, filters: [], analyser: null, master: null,
   fading: null, timer: 0, saveTimer: 0, lastSaved: 0, lastSnapJson: "", accent: "", bars: 0, wired: false,
-  libVirtual: null, qVirtual: null,
+  libVirtual: null, qVirtual: null, preloadedUrl: "", history: [], prevTrackId: "",
+  normalize: false, haptics: true, normCache: new Map(),
   nativeState: { has: false, id: "", pos: -1, playing: false, positionMs: 0, durationMs: 0, updatedAt: 0 },
   recent: [],      // the ids of the songs played last, newest first (the start page of the phone layout shows them)
 };
@@ -78,6 +79,7 @@ function buildAudio() {
   // for music a few tens of milliseconds more delay (an EQ slider answers a hair later) cost nothing.
   try { P.ctx = new Ctx({ latencyHint: "playback" }); } catch (e) { P.ctx = new Ctx(); }
   P.pre = P.ctx.createGain();
+  P.normGain = P.ctx.createGain();
   P.filters = EQ_FREQS.map((f, i) => {
     const node = P.ctx.createBiquadFilter();
     node.type = i === 0 ? "lowshelf" : i === EQ_FREQS.length - 1 ? "highshelf" : "peaking";
@@ -106,9 +108,41 @@ function buildAudio() {
     return d;
   });
   P.decks[1].gain.gain.value = 0;
-  [P.pre, ...P.filters, P.analyser, P.master].reduce((a, b) => (a.connect(b), b));
+  [P.pre, P.normGain, ...P.filters, P.analyser, P.master].reduce((a, b) => (a.connect(b), b));
   P.master.connect(P.ctx.destination);
-  applyEq(); applyVolume();
+  applyEq(); applyVolume(); applyNormalization(0);
+}
+
+function applyNormalization(gainDb = 0) {
+  const on = !!P.normalize;
+  const clamped = clamp(Number(gainDb) || 0, -12, 6);
+  if (usingNative()) {
+    if (typeof window.NativePlayer.setNormalization === "function") window.NativePlayer.setNormalization(on, clamped);
+    return;
+  }
+  if (!P.normGain || !P.ctx) return;
+  const linear = on ? Math.pow(10, clamped / 20) : 1;
+  try { P.normGain.gain.setTargetAtTime(linear, P.ctx.currentTime, 0.06); } catch (e) { P.normGain.gain.value = linear; }
+}
+
+async function syncTrackLoudness(track) {
+  if (!P.normalize || !track) {
+    applyNormalization(0);
+    return;
+  }
+  if (P.normCache.has(track.id)) {
+    applyNormalization(P.normCache.get(track.id));
+    return;
+  }
+  try {
+    const res = await call("track_loudness", track.id);
+    if (res && res.ok && typeof res.gain_db === "number") {
+      P.normCache.set(track.id, res.gain_db);
+      if (current() && current().id === track.id && P.normalize) applyNormalization(res.gain_db);
+      return;
+    }
+  } catch (e) { /* keep unity gain */ }
+  applyNormalization(0);
 }
 
 function applyEq() {
@@ -176,14 +210,22 @@ async function startTrack(track, seconds = 0) {
   const old = deck();
   const overlap = seconds > 0 && !old.el.paused && old.el.getAttribute("src");
   endFade();
+  const nextDeck = P.decks[1 - P.active];
+  const canGaplessSwap = !overlap && P.preloadedUrl === track.url && nextDeck.el.getAttribute("src") === track.url && nextDeck.el.readyState >= 2;
+  P.preloadedUrl = "";
   if (overlap) {
-    const incoming = P.decks[1 - P.active];
-    incoming.el.src = track.url;
+    nextDeck.el.src = track.url;
     P.active = 1 - P.active;
-    fadeGain(incoming.gain, 0, seconds);
+    fadeGain(nextDeck.gain, 0, seconds);
     fadeGain(old.gain, 1, seconds);
     P.fading = { old, timer: setTimeout(endFade, seconds * 1000 + 80) };
-    incoming.el.play().catch(onPlayRefused);
+    nextDeck.el.play().catch(onPlayRefused);
+  } else if (canGaplessSwap) {
+    old.el.pause();
+    old.gain.gain.cancelScheduledValues(0); old.gain.gain.value = 0;
+    P.active = 1 - P.active;
+    nextDeck.gain.gain.cancelScheduledValues(0); nextDeck.gain.gain.value = 1;
+    nextDeck.el.play().catch(onPlayRefused);
   } else {
     old.el.pause();
     old.gain.gain.cancelScheduledValues(0); old.gain.gain.value = 1;
@@ -191,6 +233,26 @@ async function startTrack(track, seconds = 0) {
     old.el.play().catch(onPlayRefused);
   }
   trackChanged();
+}
+
+function preloadNextForGapless() {
+  if (usingNative() || P.xf > 0 || P.repeat === "one" || P.fading || !P.decks.length) return;
+  const el = deck().el;
+  if (!el || el.paused || !isFinite(el.duration) || el.duration <= 0) return;
+  const left = el.duration - el.currentTime;
+  if (left > 8 || left <= 0.1) return;
+  let nextIdx = P.pos + 1;
+  if (nextIdx >= P.queue.length) {
+    if (P.repeat === "all" && P.queue.length > 1) nextIdx = 0;
+    else return;
+  }
+  const nextTrack = trackOf(P.queue[nextIdx]);
+  if (!nextTrack || !nextTrack.url || P.preloadedUrl === nextTrack.url) return;
+  const spare = P.decks[1 - P.active];
+  spare.gain.gain.cancelScheduledValues(0); spare.gain.gain.value = 0;
+  spare.el.src = nextTrack.url;
+  spare.el.load();
+  P.preloadedUrl = nextTrack.url;
 }
 
 function onPlayRefused(error) {
@@ -396,6 +458,7 @@ function moveInQueue(from, to) {
   P.queue.splice(to, 0, moved);
   P.pos = P.queue.indexOf(id);
   if (usingNative()) window.NativePlayer.updateOrder(P.queue, P.pos);
+  if (window.haptic) window.haptic("confirm");
   renderQueue(); saveSoon();
 }
 
@@ -425,6 +488,11 @@ function noteRecent(track) {
 
 function trackChanged() {
   const track = current();
+  const nextId = track ? track.id : "";
+  if (P.prevTrackId && P.prevTrackId !== nextId && trackOf(P.prevTrackId)) {
+    P.history = [P.prevTrackId, ...P.history.filter(id => id !== P.prevTrackId)].slice(0, 40);
+  }
+  P.prevTrackId = nextId;
   if (track) noteRecent(track);
   if (!track) extractAccent({});
   paintCover(track);
@@ -434,7 +502,15 @@ function trackChanged() {
   setMediaSession(track);
   lyricsTrackChanged();
   resetListening();
-  if (track) extractAccent(track);
+  if (track) {
+    extractAccent(track);
+    if (usingNative() && typeof window.NativePlayer.setLiked === "function") {
+      window.NativePlayer.setLiked(L.liked.has(track.id));
+    }
+    syncTrackLoudness(track);
+  } else {
+    applyNormalization(0);
+  }
   saveSoon(true);
 }
 
@@ -589,6 +665,9 @@ function tick() {
   if (!usingNative() && el && !el.paused && P.xf > 0 && P.repeat !== "one" && !P.fading && hasNext()) {
     const left = el.duration - el.currentTime;
     if (isFinite(left) && el.duration > P.xf * 2 && left <= P.xf) advance(true);
+  }
+  if (!usingNative() && el && !el.paused && P.xf === 0) {
+    preloadNextForGapless();
   }
   if (!document.hidden && Date.now() - P.lastSaved > 5000 && isPlaying()) {
     const snap = snapshot(), snapJson = JSON.stringify(snap);
@@ -801,14 +880,16 @@ function togglePanel(which) {
 }
 const closePanels = () => togglePanel(null);
 
-function qRowHTML(id, i) {
+function qRowHTML(id, i, opts = {}) {
   const t = trackOf(id);
   if (!t) return "";
-  return `<div class="q-row${i === P.pos ? " now" : ""}" draggable="true" data-i="${i}">
+  const isNow = !!opts.now;
+  const readonly = !!opts.readonly;
+  return `<div class="q-row${isNow ? " now" : ""}${readonly ? " hist" : ""}"${readonly ? "" : ` draggable="true"`} data-i="${i}" data-id="${esc(id)}">
       <span class="q-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc((t.title || "♪").trim().charAt(0).toUpperCase())}</span>${coverHTML(t)}<i class="q-eq" aria-hidden="true"><b></b><b></b><b></b></i></span>
       <span class="q-t"><b>${esc(t.title)}</b><span class="muted small">${esc(t.artist || "Artista desconocido")}</span></span>
-      <button class="icon-btn q-grip" type="button" aria-label="Arrastrar para reordenar" title="Arrastrar para reordenar"><svg viewBox="0 0 24 24"><path d="M5 9h14M5 15h14"/></svg></button>
-      <button class="icon-btn q-rm" type="button" data-rm="${i}" aria-label="Quitar de la cola" title="Quitar de la cola"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`;
+      ${readonly || isNow ? "" : '<button class="icon-btn q-grip" type="button" aria-label="Arrastrar para reordenar" title="Arrastrar para reordenar"><svg viewBox="0 0 24 24"><path d="M5 9h14M5 15h14"/></svg></button>'}
+      ${readonly || isNow ? "" : `<button class="icon-btn q-rm" type="button" data-rm="${i}" aria-label="Quitar de la cola" title="Quitar de la cola"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`}</div>`;
 }
 
 function renderQueue() {
@@ -816,24 +897,46 @@ function renderQueue() {
   if (panel.classList.contains("hidden")) return;
   const list = $("#q-list");
   if (P.qVirtual) { P.qVirtual.destroy(); P.qVirtual = null; }
-  list.classList.toggle("virtual", P.queue.length > 80);
-  if (!P.queue.length) { list.innerHTML = '<p class="muted small q-empty">La cola está vacía. Elige una canción en la biblioteca.</p>'; return; }
-  if (typeof window.mountVirtualList === "function") {
+  if (!P.queue.length || P.pos < 0) {
+    list.classList.remove("virtual");
+    list.innerHTML = '<p class="muted small q-empty">La cola está vacía. Elige una canción en la biblioteca.</p>';
+    return;
+  }
+
+  // Spotify-style queue: "Sonando ahora" on top, followed only by real upcoming tracks ("A continuación"),
+  // never displaying earlier album/list items above as if they had played. Real session plays live in "Escuchadas".
+  const upcoming = [];
+  for (let i = P.pos + 1; i < P.queue.length; i++) upcoming.push({ id: P.queue[i], index: i });
+  if (P.repeat === "all") {
+    for (let i = 0; i < P.pos; i++) upcoming.push({ id: P.queue[i], index: i });
+  }
+
+  const nowHtml = `<div class="q-sec-head">Sonando ahora</div>${qRowHTML(P.queue[P.pos], P.pos, { now: true })}`;
+  const histIds = P.history.filter(id => trackOf(id) && id !== P.queue[P.pos]);
+  const histHtml = histIds.length
+    ? `<details class="q-hist"><summary>Escuchadas en esta sesión (${histIds.length})</summary><div class="q-hist-items">${histIds.map(id => qRowHTML(id, -1, { readonly: true })).join("")}</div></details>`
+    : "";
+
+  if (upcoming.length > 80 && typeof window.mountVirtualList === "function") {
+    list.classList.add("virtual");
+    list.innerHTML = `${nowHtml}<div class="q-sec-head">A continuación (${upcoming.length})</div><div id="q-up-box"></div>${histHtml}`;
     P.qVirtual = window.mountVirtualList({
       scroller: panel,
-      container: list,
-      items: P.queue,
+      container: $("#q-up-box"),
+      items: upcoming,
       rowHeight: 54,
       overscan: 12,
       threshold: 80,
-      renderRow: qRowHTML,
+      renderRow: item => qRowHTML(item.id, item.index),
     });
-    if (P.pos >= 0) P.qVirtual.scrollToIndex(P.pos);
     return;
   }
-  list.innerHTML = P.queue.map(qRowHTML).join("");
-  const now = $(".q-row.now", list);
-  if (now) now.scrollIntoView({ block: "nearest" });
+
+  list.classList.remove("virtual");
+  const nextHtml = upcoming.length
+    ? `<div class="q-sec-head">A continuación</div>${upcoming.map(it => qRowHTML(it.id, it.index)).join("")}`
+    : `<p class="muted small q-empty">No hay más canciones después de esta.</p>`;
+  list.innerHTML = `${nowHtml}${nextHtml}${histHtml}`;
 }
 
 function wireQueue() {
@@ -843,7 +946,10 @@ function wireQueue() {
     const rm = ev.target.closest("[data-rm]");
     if (rm) return removeFromQueue(+rm.dataset.rm);
     const row = ev.target.closest(".q-row");
-    if (row) goTo(+row.dataset.i);
+    if (!row) return;
+    if (row.classList.contains("hist") && row.dataset.id) { play(row.dataset.id); return; }
+    const idx = +row.dataset.i;
+    if (idx >= 0 && !row.classList.contains("now")) goTo(idx);
   });
   list.addEventListener("dragstart", ev => { const row = ev.target.closest(".q-row"); if (!row) return; from = +row.dataset.i; row.classList.add("drag"); ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", String(from)); });
   // A finger cannot start the browser's drag and drop: on a touch screen the row has a handle that follows the finger
@@ -1390,12 +1496,12 @@ function wireKeys() {
 
 /* ---------- start ---------- */
 function wireBar() {
-  $("#pl-play").onclick = toggle;
+  $("#pl-play").onclick = () => { if (window.haptic) window.haptic("light"); toggle(); };
   $("#pl-like").onclick = () => { const t = current(); if (t) toggleLike(t.id, $("#pl-like")); };
-  $("#pl-next").onclick = () => advance(false);
-  $("#pl-prev").onclick = previous;
-  $("#pl-shuffle").onclick = () => setShuffle(!P.shuffle);
-  $("#pl-repeat").onclick = cycleRepeat;
+  $("#pl-next").onclick = () => { if (window.haptic) window.haptic("light"); advance(false); };
+  $("#pl-prev").onclick = () => { if (window.haptic) window.haptic("light"); previous(); };
+  $("#pl-shuffle").onclick = () => { if (window.haptic) window.haptic("light"); setShuffle(!P.shuffle); };
+  $("#pl-repeat").onclick = () => { if (window.haptic) window.haptic("light"); cycleRepeat(); };
   $("#pl-queue").onclick = ev => { ev.stopPropagation(); togglePanel("queue"); };
   $("#pl-eq").onclick = ev => { ev.stopPropagation(); togglePanel("eq"); };
   $("#pl-mute").onclick = () => { P.muted = !P.muted; applyVolume(); paintVolume(); saveSoon(); };
@@ -1583,6 +1689,18 @@ function demoPlayerApi(art) {
     playlist_add: async (pid, ids) => { const p = mine.find(x => x.id === pid); if (!p) return { ok: false, error: "Esa playlist ya no existe." }; ids.forEach(i => { if (!p.ids.includes(i)) p.ids.push(i); }); return { ok: true }; },
     playlist_remove: async (pid, id) => { const p = mine.find(x => x.id === pid); if (p) p.ids = p.ids.filter(i => i !== id); return { ok: true }; },
     library_paths: async ids => ids.map(id => tracks && tracks.find(t => t.id === id)).filter(Boolean).map(t => `C:/Música/${t.artist ? t.artist + " - " : ""}${t.title}.mp3`),
+    track_loudness: async () => ({ ok: true, gain_db: -2.5 }),
+    profile_export: async () => ({ ok: true, filename: "burdamix-perfil-demo.json", json: JSON.stringify({ schema: 1, app: "Burdamix", likes: [], playlists: [], smart_playlists: [], stats_events: [], lyrics: {}, settings: {} }) }),
+    profile_export_file: async () => ({ ok: true, filename: "burdamix-perfil-demo.json", json: JSON.stringify({ schema: 1, app: "Burdamix", likes: [], playlists: [] }) }),
+    profile_import: async () => ({ ok: true, likes_added: 3, playlists_merged: 1, smart_added: 0, stats_added: 12, lyrics_added: 2, unmatched: 0 }),
+    profile_import_file: async () => ({ ok: false, cancelled: true }),
+    library_duplicates: async () => {
+      const some = (tracks || []).slice(0, 2);
+      return some.length === 2
+        ? { ok: true, total_extra: 1, reclaim_mb: 3.4, groups: [{ label: `${some[0].artist} — ${some[0].title}`, items: [{ ...some[0], size_kb: 3600, keep: true }, { ...some[1], size_kb: 3480, keep: false }] }] }
+        : { ok: true, total_extra: 0, reclaim_mb: 0, groups: [] };
+    },
+    library_resolve_duplicates: async pairs => ({ ok: true, removed: Array.isArray(pairs) ? pairs.length : 0, failed: 0, reclaimed_mb: 3.4 }),
     get_player: async () => saved,
     save_player: async data => { saved = JSON.parse(JSON.stringify(data)); return { ok: true }; },
   };
