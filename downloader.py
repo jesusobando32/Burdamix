@@ -230,9 +230,10 @@ class SpotifyDownloader:
                  skip_interludes=True, interlude_max_seconds=DEFAULT_INTERLUDE_MAX_SECONDS,
                  intro_outro_max_seconds=DEFAULT_INTRO_OUTRO_MAX_SECONDS, short_max_seconds=DEFAULT_SHORT_MAX_SECONDS,
                  dry_run=False, ask_before_download=False, offer_browser_login=False, on_event=None,
-                 name_style=const.DEFAULT_NAME_STYLE):
+                 name_style=const.DEFAULT_NAME_STYLE, download_manager=None):
         self.name_style = name_style if name_style in const.NAME_STYLES else const.DEFAULT_NAME_STYLE
         self.on_event = on_event   # graphical interface: called with (kind, **data) as each song progresses
+        self.download_manager = download_manager
         self.cancelled = threading.Event()   # set to stop starting new songs
         self.dry_run = dry_run   # list what would be downloaded and stop
         self.ask_before_download = ask_before_download   # list it, then ask yes/no
@@ -377,11 +378,25 @@ class SpotifyDownloader:
         def run_one(i, track, filename):
             if abort.is_set() or self.cancelled.is_set():
                 return _NOT_STARTED
+            if self.download_manager is not None and (self.download_manager.is_paused() or self.download_manager.is_circuit_open()):
+                abort.set()
+                return _NOT_STARTED
+            task_id = None
+            if self.download_manager is not None:
+                task_id = self.download_manager.task_id_for(getattr(track, "resource_id", "") or filename, output_path)
             try:
                 self.download_track(None, track, i, idx_max, output_path, True, filename)
-            except YoutubeNetworkError:
+            except YoutubeNetworkError as err:
+                if self.download_manager is not None and task_id:
+                    info = self.download_manager.record_failure(task_id, track.get_title(), err)
+                    if info.get("circuit_open") or info.get("should_pause_queue"):
+                        abort.set()
                 raise   # the connection failed: that says nothing about YouTube blocking us, so it does not count towards the block streak
-            except (YoutubeBlocked, YoutubeTransientError):
+            except (YoutubeBlocked, YoutubeTransientError) as err:
+                if self.download_manager is not None and task_id:
+                    info = self.download_manager.record_failure(task_id, track.get_title(), err)
+                    if info.get("circuit_open") or info.get("should_pause_queue"):
+                        abort.set()
                 # A song that kept failing with temporary errors (403...) after trying every match twice is
                 # how an IP flagged by YouTube looks too; counting it stops the run instead of hammering on.
                 with streak_lock:
@@ -389,10 +404,14 @@ class SpotifyDownloader:
                     if streak[0] >= BLOCK_STREAK_LIMIT:
                         abort.set()
                 raise
-            except Exception:
+            except Exception as err:
+                if self.download_manager is not None and task_id:
+                    self.download_manager.record_failure(task_id, track.get_title(), err)
                 with streak_lock:
                     streak[0] = 0
                 raise
+            if self.download_manager is not None and task_id:
+                self.download_manager.mark_done(task_id)
             with streak_lock:
                 streak[0] = 0
             return True
@@ -539,6 +558,8 @@ class SpotifyDownloader:
 
         for round_number in (1, 2):
             for link in links:
+                if self.cancelled.is_set():
+                    raise YoutubeTransientError("Descarga cancelada.")
                 self._log(tag, f"Downloading: {track.get_title()}")
                 try:
                     return self.youtube_client.download(link, self.audio_quality)
@@ -553,9 +574,10 @@ class SpotifyDownloader:
                     had_temporary_error = True
                     self._log(tag, f"{colours.WARNING}Error temporal de YouTube; pruebo otra versión...")
 
-            if round_number == 1 and had_temporary_error:
-                self._log(tag, f"{colours.WARNING}Ninguna versión funcionó; reintento en {RETRY_DELAY_SECONDS} s...")
-                time.sleep(RETRY_DELAY_SECONDS)
+            if round_number == 1 and had_temporary_error and not self.cancelled.is_set():
+                delay = self.download_manager.backoff_delay(0) if self.download_manager is not None else RETRY_DELAY_SECONDS
+                self._log(tag, f"{colours.WARNING}Ninguna versión funcionó; reintento en {delay:.1f} s...")
+                time.sleep(delay)
             else:
                 break
 
@@ -598,12 +620,25 @@ class SpotifyDownloader:
                 except Exception:
                     pass
             metadata = track.get_metadata()
-            links = self.youtube_client.search(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000),
-                                               self.max_length, self.min_view_count, asked=getattr(track, "asked", ""))
+            task_id = self.download_manager.task_id_for(getattr(track, "resource_id", "") or os.path.basename(track_path), output_path) if self.download_manager is not None else None
+            if self.download_manager is not None and task_id:
+                self.download_manager.update_stage(task_id, "searching")
+            links = None
+            if self.download_manager is not None:
+                links = self.download_manager.get_cached_links(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000))
+            if not links:
+                links = self.youtube_client.search(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000),
+                                                   self.max_length, self.min_view_count, asked=getattr(track, "asked", ""))
+                if self.download_manager is not None and links:
+                    self.download_manager.put_cached_links(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000), links)
 
+            if self.download_manager is not None and task_id:
+                self.download_manager.update_stage(task_id, "downloading")
             self._emit("stage", track, stage="downloading")
             video_downloaded_path, source_kbps = self._download_audio(tag, track, links)
 
+            if self.download_manager is not None and task_id:
+                self.download_manager.update_stage(task_id, "converting")
             self._emit("stage", track, stage="converting")
             self._log(tag, f"Converting and tagging: {track.get_title()}")
 

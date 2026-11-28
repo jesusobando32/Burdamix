@@ -1,31 +1,29 @@
-/* The Android side of the player and of the background work: the notification with controls, the lock screen and the headset buttons,
-   and keeping the app alive while it downloads. Android's WebView plays the songs but shows no media notification of its own, so the app
-   keeps a service (PlaybackService.kt) that mirrors what is playing and hands the buttons back here; another one (KeepAliveService.kt)
-   stops Android from freezing a download when the user leaves the app. Without `BurdamixAndroid` (desktop window, a browser, ?demo)
-   this file does nothing. */
+/* The Android side of the player and background work: native Media3 ExoPlayer playback service,
+   notifications/lock-screen controls, and KeepAliveService for downloads and tag jobs.
+   Without `BurdamixAndroid` (desktop window, browser, ?demo) this file does nothing. */
 (() => {
   const host = window.BurdamixAndroid;
   if (!host) return;
   const has = name => { try { return typeof host[name] === "function" || !!host[name]; } catch (e) { return false; } };
 
-  /* ---------- the player's notification ---------- */
+  /* ---------- notification permission & legacy sync fallback ---------- */
   let last = "", asked = false;
 
   const state = () => {
-    const t = current();
+    const t = typeof current === "function" ? current() : null;
     if (!t) return { has: false };
+    const playing = typeof isPlaying === "function" ? isPlaying() : false;
+    const posSec = typeof currentTimeSec === "function" ? currentTimeSec() : (P.decks.length ? deck().el.currentTime : 0);
+    const durSec = typeof durationSec === "function" ? durationSec() : (t.duration || 0);
     const el = P.decks.length ? deck().el : null;
-    const duration = el && isFinite(el.duration) && el.duration > 0 ? el.duration : (t.duration || 0);
     return {
       has: true, title: t.title || "", artist: t.artist || "", album: t.album || "", cover: t.cover_url || "",
-      playing: isPlaying(), position: el ? Math.round(el.currentTime * 1000) : 0, duration: Math.round(duration * 1000), shuffle: !!P.shuffle,
-      // paused on purpose (a tap, the notification, the headset, the end of the song), not by Android because another app played a sound
-      userPaused: !isPlaying() && (!!(el && el.ended) || Date.now() - (P.askedAt || 0) < 2000),
+      playing: playing, position: Math.round((posSec || 0) * 1000), duration: Math.round((durSec || 0) * 1000), shuffle: !!P.shuffle,
+      userPaused: !playing && (!!(el && el.ended) || Date.now() - (P.askedAt || 0) < 2000),
     };
   };
 
-  // Android 13 and later hide notifications until the user allows them, and a "no" is easy to give by accident: say it once,
-  // with a button that opens the right screen. Without this the player's controls simply never show and nothing explains why.
+  // Android 13+ hides notifications until the user allows them; explain once with a shortcut to settings.
   const checkNotifications = () => {
     if (asked || !has("notificationsEnabled")) return;
     asked = true;
@@ -34,11 +32,14 @@
         toast("Las notificaciones están desactivadas, así que no verás los controles de la música fuera de la app.", true,
           has("openNotificationSettings") ? { label: "Activar", run: () => host.openNotificationSettings() } : null);
       }
-    } catch (e) { /* the notification is a convenience */ }
+    } catch (e) { /* convenience check */ }
   };
 
-  // called by player.js whenever the song, the play state, the position (a jump) or the shuffle changes; the same state is not sent twice
   window.__nativeMedia = () => {
+    if (window.NativePlayer) {
+      if (typeof isPlaying === "function" && isPlaying()) checkNotifications();
+      return;   // Media3 service manages notification and lock screen directly
+    }
     if (!has("media")) return;
     let s;
     try { s = state(); } catch (e) { return; }
@@ -46,10 +47,9 @@
     const key = JSON.stringify({ ...s, position: Math.round(s.position / 1500) });
     if (key === last) return;
     last = key;
-    try { host.media(JSON.stringify(s)); } catch (e) { /* playing never depends on the notification */ }
+    try { host.media(JSON.stringify(s)); } catch (e) { /* notification is secondary */ }
   };
 
-  // the buttons of the notification, the lock screen and the headset come back as words
   window.__burdamixMedia = action => {
     if (!current()) return;
     if (action === "play") { if (!isPlaying()) toggle(); }
@@ -61,19 +61,60 @@
     else if (action.startsWith("seek:")) { const ms = Number(action.slice(5)); if (isFinite(ms)) seek(ms / 1000); }
   };
 
-  /* ---------- downloads and tag jobs keep going when the app is left ---------- */
-  // The page only says "there is work" (and what); the service watches Python itself and stops when it ends.
+  /* ---------- native Media3 player bridge ---------- */
+  if (typeof host.nativePlayerAvailable === "function" && host.nativePlayerAvailable()) {
+    const cmd = (name, payload) => {
+      try { host.nativePlayerCommand(name, payload ? JSON.stringify(payload) : "{}"); } catch (e) { /* safe */ }
+    };
+    window.NativePlayer = {
+      loadQueue: (ids, startIndex, autoPlay, startPosMs, shuffle, repeat) =>
+        host.nativePlayerLoadQueue(JSON.stringify(ids || []), startIndex | 0, !!autoPlay, Math.max(0, Math.round(startPosMs || 0)), !!shuffle, String(repeat || "off")),
+      updateOrder: (ids, newPos) => host.nativePlayerUpdateOrder(JSON.stringify(ids || []), newPos | 0),
+      play: () => cmd("play"),
+      pause: () => cmd("pause"),
+      toggle: () => cmd("toggle"),
+      next: () => cmd("next"),
+      previous: () => cmd("previous"),
+      jump: (index, fade) => cmd("jump", { index: index | 0, fade: fade | 0 }),
+      seek: seconds => cmd("seek", { positionMs: Math.max(0, Math.round((seconds || 0) * 1000)) }),
+      setRepeat: mode => cmd("repeat", { mode }),
+      setShuffle: enabled => cmd("shuffle", { enabled: !!enabled }),
+      setVolume: (volume, muted, fade) => cmd("volume", { volume: +volume, muted: !!muted, fade: fade === undefined ? 1 : +fade }),
+      setCrossfade: seconds => cmd("crossfade", { seconds: seconds | 0 }),
+      setEqualizer: (on, bands) => cmd("eq", { on: !!on, bands: Array.isArray(bands) ? bands : [] }),
+      release: ids => cmd("release", { ids: Array.isArray(ids) ? ids : [] }),
+      state: () => { try { return JSON.parse(host.nativePlayerState() || "{}"); } catch (e) { return { has: false }; } },
+      diagnostics: () => { try { return JSON.parse(host.nativePlayerDiagnostics() || "{}"); } catch (e) { return {}; } },
+    };
+
+    window.__burdamixNativeState = raw => {
+      try {
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (parsed && typeof window.__onNativePlayerState === "function") {
+          window.__onNativePlayerState(parsed);
+        }
+      } catch (e) { /* ignore malformed push */ }
+    };
+  }
+
+  /* ---------- KeepAliveService while downloading or completing tags ---------- */
   if (has("keepAlive")) {
     let keeping = "";
     setInterval(() => {
       let text = "";
       try {
-        if (S.running) { const k = counts(); text = k && k.ok ? `Descargando canciones… ${k.ok} listas` : "Descargando canciones…"; }
-        else if (typeof T !== "undefined" && (T.running || T.applying)) text = "Completando etiquetas…";
-      } catch (e) { text = S.running ? "Descargando canciones…" : text; }
+        if (typeof S !== "undefined" && S.running) {
+          const k = typeof counts === "function" ? counts() : null;
+          text = k && k.ok ? `Descargando canciones… ${k.ok} listas` : "Descargando canciones…";
+        } else if (typeof T !== "undefined" && (T.running || T.applying)) {
+          text = "Completando etiquetas…";
+        }
+      } catch (e) {
+        text = typeof S !== "undefined" && S.running ? "Descargando canciones…" : text;
+      }
       if (text === keeping) return;
       keeping = text;
-      try { host.keepAlive(!!text, text); } catch (e) { /* worst case the download pauses when the app is left, as before */ }
+      try { host.keepAlive(!!text, text); } catch (e) { /* keep-alive is best-effort */ }
     }, 1500);
   }
 })();

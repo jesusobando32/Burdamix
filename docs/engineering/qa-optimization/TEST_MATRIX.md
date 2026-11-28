@@ -1,0 +1,22 @@
+# TEST_MATRIX — Matriz de Verificación y Evidencia
+
+Estados permitidos estrictamente: `PASS`, `FAIL`, `BLOCKED`, `NOT TESTED`.
+
+| ID | Categoría | Prueba / Escenario | Entorno | Estado | Evidencia / Resultado Real |
+|---|---|---|---|---|---|
+| TM-001 | Regresión Python | Suite completa (`pytest -q --tb=short`) | Windows `.venv` Py 3.13.17 | PASS | **685 passed, 3 warnings** (sin fallos; 3 avisos de `tekore` sin credenciales en `test_core.py`) |
+| TM-002 | Dependencias | `pip check` | Windows `.venv` Py 3.13.17 | PASS | `No broken requirements found.` (`yt-dlp 2026.11.23`, `yt-dlp-ejs 0.8.0`, sin `moviepy`) |
+| TM-003 | Android Build ARM64 | `gradlew.bat assembleDebug testDebugUnitTest --no-daemon` | Windows + Gradle 8.10.2 (`subst B:`) | PASS | `BUILD SUCCESSFUL in 22s`; genera `android/dist/burdamix-debug-arm64.apk` (`68,616,747` B) |
+| TM-004 | Android Emulador Multi-ABI | Compilación `arm64-v8a,x86_64`, `adb install`, arranque, `meminfo`, `adb install -r` y `logcat` | AVD `Medium_Phone_API_37.0` (x86_64) | PASS | `BUILD SUCCESSFUL in 1m 2s`; `BOOTED=True`; `INSTALL1=0`; arranque `6025 ms`; `TOTAL PSS=136,754 KB`; upgrade `adb install -r` `402 ms`; 0 crashes/ANRs |
+| TM-005 | Reproductor Real ARM64 | Reproducción continua 1h/3h/8h con pantalla apagada, desconexión Bluetooth/auriculares, Doze OEM (Xiaomi/Samsung/Pixel) y handoff Wi-Fi↔4G real | Teléfono ARM64 físico real | BLOCKED | **0 dispositivos físicos** conectados en `adb devices -l`; requiere ejecución humana en hardware real (ver guía en `FINAL_REPORT.md`) |
+| TM-006 | Biblioteca Escala | Escaneo frío/incremental, arranque SQLite, FTS5 p95 y payloads (`100`..`25.000` pistas) | `scripts/bench_library.py` + `tests/test_library_index.py` | PASS | 10k arranque `0.2095s` (334x), 25k arranque `0.4931s` (344x), FTS5 10k p95 `17.83 ms`, payload `26.1 KB` |
+| TM-007 | Download Manager & Errores | Cola SQLite persistente, workers por plataforma, `YoutubeBlocked` sin segunda ronda, circuit breaker sin evasión anti-bot y Diagnóstico | `tests/test_download_manager.py` (mocks controlados) | PASS | Todas las aserciones aprobadas dentro de la suite de 685 tests |
+| TM-008 | Papelera 30 Días | Listado, restauración segura sin colisiones y purga automática >30 días | `tests/test_trash_30d.py` | PASS | Aprobado dentro de la suite de 685 tests |
+| TM-009 | Etiquetado por Lotes | Modo secuencial `<=5`, ventana deslizante acotada, pausa/reanudación y bloqueo por archivo | `tests/test_tags_batch.py` | PASS | Aprobado dentro de la suite de 685 tests |
+| TM-010 | UI/UX Visual + 10k DOM | 13 vistas desktop/móvil/360px + estrés 10.000 filas virtualizadas (`?demo`) | Playwright Chromium (`scripts/ui_audit_playwright.py`) | PASS | `0` errores consola/página, `0` overflow, `0` targets pequeños, 10k filas -> `36` nodos DOM en `71.4 ms` |
+| TM-011 | Puente y Estática Android | Concordancia Kotlin↔JS↔Manifest↔Recursos y sintaxis JS | `test_android_static.py`, `test_android_bridge_js.py`, `test_web_scripts.py` | PASS | `23 passed` |
+| TM-012 | Seguridad & Secrets | Bloqueo host/esquema en enlaces externos, `_is_inside` anti-traversal, `shell=True` ausente, `allowFileAccess=false`, no filtración de `SPOTIFY_CLIENT_SECRET` | `tests/test_security_audit.py` + inspección diff | PASS | Aprobado dentro de la suite de 685 tests |
+| TM-013 | Alineación ELF 16 KB | Inspección `llvm-readobj` de `.so` dentro del APK ARM64 | NDK `27.1.12297006` | PASS (con excepción upstream) | Python/Chaquopy/OpenSSL/SQLite/`libc++_shared.so` = `16384`/`65536` B; `libffmpeg.so`/`libffprobe.so` (`youtubedl-android 0.16.0`) = `4096` B (documentado en `DEC-010`) |
+| TM-014 | Paridad Windows | Arranque headless de `gui.backend.Api()` + validación sintáctica de `Burdamix.spec` | Windows 11 `.venv` Py 3.13.17 | PASS | `WINDOWS_PARITY_OK {'tracks': 1, 'ytdlp': '2026.11.23', 'diag': 'ok'}` y `SPEC_SYNTAX_OK` |
+| TM-015 | Descargas Reales YouTube | Descarga real de audio externo contra red pública YouTube desde dispositivo | Red pública YouTube | NOT TESTED | Todas las pruebas automatizadas usan mocks controlados sin tráfico externo ni evasión anti-bot |
+| TM-016 | Empaquetado Instalador Windows | Generación binaria final `.exe` con PyInstaller e instalador con Inno Setup (`ISCC.exe`) | Windows 11 | NOT TESTED | Solo validada la sintaxis de `Burdamix.spec` y arranque de `Api()`; compilación completa `.exe` / Inno Setup pendiente de corrida de release |

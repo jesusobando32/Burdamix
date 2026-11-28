@@ -2,7 +2,7 @@
    statistics, the tags and the playlists all live on this device. Only four things need the network (searching, downloading,
    logging in to Spotify and updating yt-dlp); those are refused up front, with a clear message, when the device says it is offline.
    Everything else is never touched by the connection. A small notice says what is going on and goes away by itself. */
-const NET_NEEDED = new Set(["preview", "preview_liked", "open_card", "start_download", "update_ytdlp", "login_spotify"]);
+const NET_NEEDED = new Set(["preview", "preview_liked", "open_card", "start_download", "update_ytdlp", "diagnostics_check_updates", "login_spotify"]);
 const OFFLINE_TEXT = "Sin conexión. Tu música sigue disponible, pero para buscar o descargar hace falta internet.";
 const needsNet = name => NET_NEEDED.has(name);
 

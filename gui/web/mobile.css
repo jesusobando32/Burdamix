@@ -1,7 +1,7 @@
 /* Phone layout: everything here is inside the narrow-window query, so the desktop window is untouched. The views, the player and the
    vinyl are the same ones; this file moves them (tab bar below, small player above it, the player that fills the screen, the vinyl
    and its needle centred in it). mobile.js builds the tab bar, the start page and the "More" page. */
-#tabbar { display: none; }
+#tabbar, .mp-head, .mp-stage, .mp-scrim, .mp-line { display: none; }
 
 @media (max-width: 760px) {
   :root { --nav-h: 66px; --sab: env(safe-area-inset-bottom, 0px); --sat: env(safe-area-inset-top, 0px); }
@@ -146,12 +146,12 @@
   .ms-search i { width: 40px; height: 40px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; }
   .ms-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 18px 0; }
   .ms-chips::-webkit-scrollbar, .ms-hs::-webkit-scrollbar { display: none; }
-  .ms-chip { flex: none; height: 36px; padding: 0 12px; border-radius: 18px; display: flex; align-items: center; gap: 6px; font-size: 13px; background: var(--glass); border: 1px solid var(--glass-line); transition: transform var(--t-med) var(--ease-out), background var(--t-fast) ease; }
+  .ms-chip { flex: none; min-height: 40px; padding: 0 12px; border-radius: 20px; display: flex; align-items: center; gap: 6px; font-size: 13px; background: var(--glass); border: 1px solid var(--glass-line); transition: transform var(--t-med) var(--ease-out), background var(--t-fast) ease; }
   .ms-chip svg { width: 16px; height: 16px; }
   .ms-chip:active { transform: scale(.94); background: var(--glass-2); }
-  .ms-sec { display: flex; align-items: baseline; justify-content: space-between; padding: 24px 18px 10px; }
+  .ms-sec { display: flex; align-items: center; justify-content: space-between; padding: 18px 18px 6px; }
   .ms-sec h2 { font-size: 19px; letter-spacing: -.02em; }
-  .ms-sec button { color: var(--accent); font-size: 13.5px; font-weight: 600; border: 0; background: none; }
+  .ms-sec button { color: var(--accent); font-size: 13.5px; font-weight: 600; border: 0; background: none; min-height: 40px; padding: 8px 6px; display: inline-flex; align-items: center; }
   .ms-hs { display: flex; gap: 14px; overflow-x: auto; padding: 2px 18px 8px; scroll-snap-type: x proximity; scroll-padding: 0 18px; scrollbar-width: none; }
   .ms-card { flex: none; width: 136px; text-align: left; scroll-snap-align: start; border: 0; background: none; padding: 0; color: inherit; transition: transform var(--t-slow) var(--ease-out); }
   .ms-card:active { transform: scale(.95); }
@@ -258,8 +258,14 @@
   .picker .lib-search input { width: 100%; flex: 1; }
 
   /* the rest of the views keep their phone rules (crate.css, player.css); the lists need the touch size */
+  .btn, .dd-btn { min-height: 44px; }
+  .small-btn { min-height: 40px; }
+  .seg button { min-height: 42px; }
+  .player:not(.full) .icon-btn { width: 42px; height: 42px; }
   .lib-row { min-height: 56px; }
   .nav-ind { display: none; }
+  .diag-actions .btn { min-height: 44px; flex: 1 1 auto; white-space: normal; line-height: 1.2; padding: 8px 12px; }
+  .lib-act .icon-btn[data-act="more"], .lib-row .heart { min-width: 40px; min-height: 40px; }
 }
 
 @media (max-width: 760px) and (prefers-reduced-motion: reduce) {

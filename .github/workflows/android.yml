@@ -8,8 +8,11 @@ on:
   workflow_dispatch:
   push:
     branches: [movil]
-    paths: ["android/**", ".github/workflows/android.yml", "tests/test_android_spike.py"]
+    paths: ["android/**", "gui/**", "apis/**", "*.py", "requirements*.txt", "requirements.in", ".github/workflows/android.yml", "tests/**"]
     tags: ["movil-v*"]
+  pull_request:
+    branches: [movil]
+    paths: ["android/**", "gui/**", "apis/**", "*.py", "requirements*.txt", "requirements.in", ".github/workflows/android.yml", "tests/**"]
 
 permissions:
   contents: read
@@ -33,8 +36,8 @@ jobs:
 
       - name: Tests of the Python that goes into the app
         run: |
-          python -m pip install --upgrade pip pytest yt-dlp
-          python -m pytest tests/test_android_spike.py -q
+          python -m pip install --upgrade pip pytest yt-dlp yt-dlp-ejs mutagen eyed3 pillow requests flask segno tekore
+          python -m pytest tests/test_android_spike.py tests/test_android_static.py tests/test_android_host.py tests/test_android_bridge_js.py tests/test_web_scripts.py tests/test_library_index.py tests/test_download_manager.py tests/test_security_audit.py -q
 
       - uses: gradle/actions/setup-gradle@v4
         with:

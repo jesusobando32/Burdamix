@@ -1,0 +1,308 @@
+{
+  "console_errors": [
+    "Failed to load resource: the server responded with a status of 404 (File not found)",
+    "Failed to load resource: the server responded with a status of 404 (File not found)",
+    "Failed to load resource: the server responded with a status of 404 (File not found)"
+  ],
+  "page_errors": [],
+  "checks": [
+    {
+      "view": "desktop-home",
+      "scrollWidth": 1531,
+      "innerWidth": 1366,
+      "overflow": 165,
+      "libRows": 0,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-library-crate",
+      "scrollWidth": 1506,
+      "innerWidth": 1366,
+      "overflow": 140,
+      "libRows": 0,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-library-songs",
+      "scrollWidth": 1530,
+      "innerWidth": 1366,
+      "overflow": 164,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-player-eq",
+      "scrollWidth": 1525,
+      "innerWidth": 1366,
+      "overflow": 159,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-player-queue",
+      "scrollWidth": 1511,
+      "innerWidth": 1366,
+      "overflow": 145,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-tags",
+      "scrollWidth": 1492,
+      "innerWidth": 1366,
+      "overflow": 126,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-stats",
+      "scrollWidth": 1531,
+      "innerWidth": 1366,
+      "overflow": 165,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-settings-diagnostics",
+      "scrollWidth": 1503,
+      "innerWidth": 1366,
+      "overflow": 137,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "mobile-start",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflow": 0,
+      "libRows": 0,
+      "smallTargetsCount": 5,
+      "smallTargets": [
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "ms-chip",
+          "text": "Aleatorio",
+          "w": 100,
+          "h": 36
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "ms-chip",
+          "text": "Me gusta",
+          "w": 102,
+          "h": 36
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "ms-chip",
+          "text": "Descargar",
+          "w": 105,
+          "h": 36
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "",
+          "text": "Ver todo",
+          "w": 65,
+          "h": 22
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "",
+          "text": "Ver todo",
+          "w": 65,
+          "h": 22
+        }
+      ]
+    },
+    {
+      "view": "mobile-library-songs",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 7,
+      "smallTargets": [
+        {
+          "tag": "BUTTON",
+          "id": "lib-play-all",
+          "cls": "btn primary",
+          "text": "Reproducir todo",
+          "w": 177,
+          "h": 38
+        },
+        {
+          "tag": "BUTTON",
+          "id": "lib-shuffle",
+          "cls": "btn",
+          "text": "Aleatorio",
+          "w": 177,
+          "h": 38
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "dd-btn",
+          "text": "Artista",
+          "w": 99,
+          "h": 38
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "",
+          "text": "Álbumes",
+          "w": 64,
+          "h": 36
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "",
+          "text": "Playlists",
+          "w": 59,
+          "h": 36
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "",
+          "text": "Me gusta",
+          "w": 68,
+          "h": 36
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "on",
+          "text": "Canciones",
+          "w": 76,
+          "h": 36
+        }
+      ]
+    },
+    {
+      "view": "mobile-player-full",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 7,
+      "smallTargets": [
+        {
+          "tag": "BUTTON",
+          "id": "lib-play-all",
+          "cls": "btn primary",
+          "text": "Reproducir todo",
+          "w": 177,
+          "h": 38
+        },
+        {
+          "tag": "BUTTON",
+          "id": "lib-shuffle",
+          "cls": "btn",
+          "text": "Aleatorio",
+          "w": 177,
+          "h": 38
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "dd-btn",
+          "text": "Artista",
+          "w": 99,
+          "h": 38
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "",
+          "text": "Álbumes",
+          "w": 64,
+          "h": 36
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "",
+          "text": "Playlists",
+          "w": 59,
+          "h": 36
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "",
+          "text": "Me gusta",
+          "w": 68,
+          "h": 36
+        },
+        {
+          "tag": "BUTTON",
+          "id": "",
+          "cls": "on",
+          "text": "Canciones",
+          "w": 76,
+          "h": 36
+        }
+      ]
+    },
+    {
+      "view": "mobile-settings-diagnostics",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 1,
+      "smallTargets": [
+        {
+          "tag": "BUTTON",
+          "id": "pl-next",
+          "cls": "icon-btn",
+          "text": "Siguiente",
+          "w": 36,
+          "h": 36
+        }
+      ]
+    },
+    {
+      "view": "mobile360-settings-diagnostics",
+      "scrollWidth": 360,
+      "innerWidth": 360,
+      "overflow": 0,
+      "libRows": 0,
+      "smallTargetsCount": 1,
+      "smallTargets": [
+        {
+          "tag": "BUTTON",
+          "id": "set-update",
+          "cls": "btn",
+          "text": "Buscar actualización",
+          "w": 167,
+          "h": 38
+        }
+      ]
+    }
+  ],
+  "virtual_10k": {
+    "render_ms": 82.4,
+    "totalTracks": 10000,
+    "domRowsTop": 35,
+    "domRowsMid": 35,
+    "firstRenderedIndex": "1",
+    "scrollTop": 0
+  }
+}

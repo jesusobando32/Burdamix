@@ -639,6 +639,155 @@ async function loadSettings() {
   showNamingExample();
   const st = await refreshState();
   $("#set-ytdlp").textContent = `yt-dlp ${st.ytdlp || "?"}. YouTube cambia cada pocas semanas: si una descarga falla de repente, actualiza esto.`;
+  refreshDiagnostics();
+  refreshTrash();
+  refreshStorageStatus();
+}
+
+function renderDiagnostics(rep) {
+  if (!rep || !rep.ok) {
+    $("#diag-badge").textContent = "Error";
+    $("#diag-badge").className = "badge bad";
+    $("#diag-summary").textContent = (rep && rep.error) || "No pude inspeccionar el motor de descargas.";
+    return;
+  }
+  const badgeMap = { ok: ["En buen estado", "ok"], warning: ["Con avisos", "warn"], critical: ["Requiere reparación", "bad"] };
+  const [label, cls] = badgeMap[rep.overall] || ["Comprobado", ""];
+  $("#diag-badge").textContent = label;
+  $("#diag-badge").className = "badge " + cls;
+  $("#diag-summary").textContent = rep.summary || "";
+
+  const yt = rep.ytdlp || {}, ejs = rep.ejs || {}, ff = rep.ffmpeg || {}, st = rep.storage || {}, ca = rep.cache || {}, q = rep.queue || {};
+  const runtimes = (rep.js_runtimes || []).map(r => r.name + (r.version ? " " + r.version : "")).join(", ") || "ninguno";
+  const rows = [
+    ["Plataforma", esc(rep.platform || "desconocida")],
+    ["yt-dlp", `${yt.installed ? yt.version : "no instalado"}`],
+    ["yt-dlp-ejs", `${ejs.installed ? ejs.version : "no instalado"}`],
+    ["Runtimes JS", runtimes],
+    ["FFmpeg", ff.ok ? (ff.version || "disponible") : `Error: ${ff.error || "no disponible"}`],
+    ["Espacio libre", st.free_mb !== null && st.free_mb !== undefined ? `${st.free_mb} MB` : "desconocido"],
+    ["Caché yt-dlp / Temp", `${ca.ytdlp_cache_kb ?? 0} KB / ${ca.temp_kb ?? 0} KB`],
+    ["Cola / Circuit breaker", `pendientes: ${q.pending ?? 0} · fallidas: ${q.failed ?? 0} · ${q.circuit_open ? "en pausa por límite (" + (q.circuit_retry_in || 0) + " s)" : "activo"}`],
+  ];
+  const issuesHtml = (rep.issues || []).length
+    ? `<ul class="diag-issues">${rep.issues.map(i => `<li class="${esc(i.severity)}">${esc(i.message)}</li>`).join("")}</ul>`
+    : '<p class="muted small" style="margin-top:8px">Sin incidencias detectadas.</p>';
+  $("#diag-tech").innerHTML = `<dl class="diag-grid">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(String(v))}</dd></div>`).join("")}</dl>${issuesHtml}`;
+}
+
+async function refreshDiagnostics() {
+  const rep = await call("diagnostics_report");
+  renderDiagnostics(rep);
+}
+
+async function runDiagnostics() {
+  const btn = $("#diag-run");
+  if (btn) btn.disabled = true;
+  toast("Analizando motor de descargas…");
+  const rep = await call("diagnostics_report");
+  if (btn) btn.disabled = false;
+  renderDiagnostics(rep);
+}
+
+async function repairDownloads() {
+  const btn = $("#diag-repair");
+  if (btn) btn.disabled = true;
+  const r = await call("diagnostics_repair");
+  if (btn) btn.disabled = false;
+  if (r && r.report) renderDiagnostics(r.report);
+  toast((r && r.message) || (r && r.error) || "Motor reparado.", !(r && r.ok));
+}
+
+async function clearDownloadCache() {
+  const btn = $("#diag-clear-cache");
+  if (btn) btn.disabled = true;
+  const r = await call("diagnostics_clear_cache", "all_caches");
+  if (btn) btn.disabled = false;
+  toast(r && r.ok ? `Caché limpiada (${r.freed_kb || 0} KB). Tus canciones y listas no se han tocado.` : (r.error || "No pude limpiar la caché."), !(r && r.ok));
+  refreshDiagnostics();
+}
+
+async function checkDownloadUpdates() {
+  const btn = $("#diag-check-updates");
+  if (btn) btn.disabled = true;
+  const r = await call("diagnostics_check_updates");
+  if (btn) btn.disabled = false;
+  if (!r || !r.ok) return toast((r && r.error) || "No pude comprobar actualizaciones.", true);
+  toast(r.advice || "Comprobación completada.");
+  if (r.ytdlp) {
+    $("#diag-details").open = true;
+    const info = `<p class="muted small" style="margin-top:8px">PyPI → yt-dlp: actual ${esc(r.ytdlp.current)} · última ${esc(r.ytdlp.latest)} · yt-dlp-ejs: actual ${esc(r.ejs.current)} · última ${esc(r.ejs.latest)}</p>`;
+    const prev = $("#diag-tech").innerHTML;
+    if (!prev.includes("PyPI →")) $("#diag-tech").innerHTML = prev + info;
+  }
+}
+
+async function refreshTrash() {
+  const card = $("#trash-card");
+  if (!card) return;
+  const r = await call("trash_list");
+  if (!r || (!r.supported && !(r.items && r.items.length))) {
+    card.classList.add("hidden");
+    return;
+  }
+  const items = r.items || [];
+  card.classList.toggle("hidden", !onAndroid() && !items.length);
+  $("#trash-count").textContent = plural(items.length, "elemento", "elementos");
+  $("#trash-restore").disabled = !items.length;
+  $("#trash-empty").disabled = !items.length;
+}
+
+async function restoreTrash() {
+  const r = await call("trash_restore", null);
+  toast(r && r.restored ? `${plural(r.restored, "canción restaurada", "canciones restauradas")}.` : (r.error || "Nada que restaurar."), !(r && r.ok));
+  refreshTrash();
+  if (typeof Player !== "undefined") Player.refresh();
+}
+
+async function emptyTrash() {
+  const ok = await confirmDialog({
+    title: "¿Vaciar la Papelera de Burdamix?",
+    text: "Los archivos eliminados de la papelera se borrarán de forma permanente.",
+    ok: "Vaciar papelera",
+    danger: true,
+  });
+  if (!ok) return;
+  const r = await call("trash_empty");
+  toast(r && r.ok ? `Papelera vaciada (${r.removed || 0}).` : "No pude vaciar la papelera.", !(r && r.ok));
+  refreshTrash();
+}
+
+function refreshStorageStatus() {
+  const card = $("#storage-card"), host = window.BurdamixAndroid;
+  if (!card || !host || typeof host.storageStatus !== "function") {
+    if (card) card.classList.add("hidden");
+    return;
+  }
+  try {
+    const st = JSON.parse(host.storageStatus() || "{}");
+    const n = st.legacyCount || 0;
+    card.classList.toggle("hidden", n <= 0);
+    if (n > 0) {
+      $("#storage-badge").textContent = `${n} por migrar`;
+      $("#storage-summary").textContent = `Tienes ${plural(n, "canción", "canciones")} en la carpeta privada anterior. Mígralas a Música/Burdamix para que sobrevivan si desinstalas la app.`;
+    }
+  } catch (e) {
+    card.classList.add("hidden");
+  }
+}
+
+function migrateStorage() {
+  const host = window.BurdamixAndroid;
+  if (!host || typeof host.storageMigrate !== "function") return;
+  toast("Migrando canciones a Música/Burdamix…");
+  try {
+    const res = JSON.parse(host.storageMigrate() || "{}");
+    toast(`Migración: ${res.migrated || 0} movidas, ${res.skipped || 0} ya estaban, ${res.failed || 0} errores.`, (res.failed || 0) > 0);
+    refreshStorageStatus();
+    if (typeof Player !== "undefined") Player.refresh();
+  } catch (e) {
+    toast("No pude migrar las canciones.", true);
+  }
 }
 
 const NAMING_EXAMPLES = { artist_title: "The Weeknd - Blinding Lights.mp3", title_artist: "Blinding Lights - The Weeknd.mp3", title: "Blinding Lights.mp3" };
@@ -707,6 +856,46 @@ function demoApi() {
     login_spotify: async () => { setTimeout(() => { cfg.logged_in = true; }, 1500); return { ok: true }; },
     get_login_state: async () => (cfg.logged_in ? { state: "ok", message: "Demo" } : { state: "waiting", message: "" }),
     update_ytdlp: async () => ({ ok: true, message: "Ya tienes la versión más nueva de yt-dlp." }),
+    diagnostics_report: async () => ({
+      ok: true, overall: "ok", summary: "El motor de descargas está en buen estado y listo para usar.",
+      platform: "demo", busy: false,
+      ytdlp: { installed: true, version: "2026.11.23" },
+      ejs: { installed: true, version: "0.8.0" },
+      js_runtimes: [{ name: "node", path: "node" }],
+      ffmpeg: { ok: true, version: "ffmpeg 9.0" },
+      storage: { downloads_dir: "C:\\Users\\Tú\\Music\\Burdamix", downloads_writable: true, free_mb: 12480 },
+      cache: { ytdlp_cache_kb: 128.4, temp_kb: 0 },
+      queue: { pending: 0, active: 0, done: 12, failed: 0, circuit_open: false },
+      issues: [],
+    }),
+    diagnostics_clear_cache: async scope => ({ ok: true, scope, freed_kb: 128.4 }),
+    diagnostics_repair: async () => ({
+      ok: true,
+      message: "Motor de descargas reparado. Tus canciones, playlists y cola pendiente siguen intactas.",
+      report: {
+        ok: true, overall: "ok", summary: "El motor de descargas está en buen estado y listo para usar.",
+        platform: "demo", busy: false,
+        ytdlp: { installed: true, version: "2026.11.23" }, ejs: { installed: true, version: "0.8.0" },
+        js_runtimes: [{ name: "node", path: "node" }], ffmpeg: { ok: true, version: "ffmpeg 9.0" },
+        storage: { downloads_dir: "C:\\Users\\Tú\\Music\\Burdamix", downloads_writable: true, free_mb: 12480 },
+        cache: { ytdlp_cache_kb: 0, temp_kb: 0 },
+        queue: { pending: 0, active: 0, done: 12, failed: 0, circuit_open: false },
+        issues: [],
+      },
+    }),
+    diagnostics_check_updates: async () => ({
+      ok: true, platform: "demo",
+      ytdlp: { current: "2026.11.23", latest: "2026.11.23", update_available: false },
+      ejs: { current: "0.8.0", latest: "0.8.0", update_available: false },
+      advice: "Todos los componentes verificables están al día.",
+    }),
+    trash_list: async () => ({ supported: false, items: [] }),
+    trash_restore: async () => ({ ok: true, restored: 0, failed: 0 }),
+    trash_empty: async () => ({ ok: true, removed: 0 }),
+    tags_pause: async () => ({ ok: true, paused: true }),
+    tags_resume: async () => ({ ok: true, paused: false }),
+    tags_status: async () => ({ busy: false, paused: false }),
+    tags_pending: async () => null,
     ...demoTagsApi(art),
     ...demoPlayerApi(art),
   };
@@ -786,6 +975,13 @@ function init() {
   $("#set-browser").onchange = saveSettingsSoon;
   $("#set-naming").onchange = () => { showNamingExample(); saveSettingsSoon(); };
   $("#set-update").onclick = updateYtdlp;
+  $("#diag-run").onclick = runDiagnostics;
+  $("#diag-repair").onclick = repairDownloads;
+  $("#diag-clear-cache").onclick = clearDownloadCache;
+  $("#diag-check-updates").onclick = checkDownloadUpdates;
+  $("#trash-restore").onclick = restoreTrash;
+  $("#trash-empty").onclick = emptyTrash;
+  $("#storage-migrate").onclick = migrateStorage;
 
   buildFaq();
   initTags();

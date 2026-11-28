@@ -6,6 +6,7 @@ import math
 import os
 import re
 import tempfile
+import threading
 import time
 
 from apis.metadata_http import MetadataClient
@@ -82,26 +83,29 @@ class Lyrics:
         self.path = path
         self.client = client or MetadataClient("LRCLIB", 0.2)
         self.clock = clock
+        self._lock = threading.RLock()
 
     # --- the file ------------------------------------------------------------------------------------------------
 
     def _load(self):
-        try:
-            with open(self.path, encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}   # no file yet, or a damaged one: the lyrics are only a cache, they are asked for again
+        with self._lock:
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    data = json.load(f)
+                return data if isinstance(data, dict) else {}
+            except (OSError, ValueError):
+                return {}   # no file yet, or a damaged one: the lyrics are only a cache, they are asked for again
 
     def _save(self, data):
-        try:
-            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or ".", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, self.path)
-        except OSError:
-            pass   # a lyric not kept is only asked for again
+        with self._lock:
+            try:
+                os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+                fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or ".", suffix=".tmp")
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False)
+                os.replace(tmp, self.path)
+            except OSError:
+                pass   # a lyric not kept is only asked for again
 
     @staticmethod
     def _key(artist, title):

@@ -29,6 +29,7 @@ const QUICK_FADE = .35;     // seconds: when the user skips by hand
 const TICK = 150;
 const MAX_RECENT = 30;
 
+const MAX_SEEN = 5000;
 const P = {
   tracks: [], byId: new Map(), queue: [], original: null, pos: -1,
   shuffle: false, repeat: "off", volume: .8, muted: false, xf: 0,
@@ -36,15 +37,37 @@ const P = {
   custom: [1, 2, 3].map(n => ({ id: "c" + n, name: "Personalizado " + n, bands: [...FLAT] })),
   seen: new Map(), q: "", sort: "artist", pulseOn: true, discId: "", swapToken: 0, armAngle: null, armLifted: true, armBusy: false, ready: false, dragging: false, errors: 0,
   ctx: null, decks: [], active: 0, pre: null, filters: [], analyser: null, master: null,
-  fading: null, timer: 0, saveTimer: 0, lastSaved: 0, accent: "", bars: 0, wired: false,
+  fading: null, timer: 0, saveTimer: 0, lastSaved: 0, lastSnapJson: "", accent: "", bars: 0, wired: false,
+  libVirtual: null, qVirtual: null,
+  nativeState: { has: false, id: "", pos: -1, playing: false, positionMs: 0, durationMs: 0, updatedAt: 0 },
   recent: [],      // the ids of the songs played last, newest first (the start page of the phone layout shows them)
 };
 
+const usingNative = () => !!window.NativePlayer;
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const trackOf = id => P.byId.get(id) || P.seen.get(id) || null;
 const current = () => trackOf(P.queue[P.pos]);
 const deck = () => P.decks[P.active];
-const isPlaying = () => !!(P.decks.length && !deck().el.paused);
+const isPlaying = () => usingNative() ? !!P.nativeState.playing : !!(P.decks.length && !deck().el.paused);
+const durationSec = () => {
+  const t = current();
+  if (usingNative()) {
+    const ms = P.nativeState.durationMs || 0;
+    return ms > 0 ? ms / 1000 : ((t && t.duration) || 0);
+  }
+  const el = P.decks.length ? deck().el : null;
+  return el && isFinite(el.duration) && el.duration > 0 ? el.duration : ((t && t.duration) || 0);
+};
+const currentTimeSec = () => {
+  if (usingNative()) {
+    const s = P.nativeState;
+    const base = (s.positionMs || 0) / 1000;
+    const extra = s.playing && s.updatedAt ? Math.min(0.45, Math.max(0, (Date.now() - s.updatedAt) / 1000)) : 0;
+    const dur = durationSec();
+    return dur > 0 ? Math.min(dur, base + extra) : base + extra;
+  }
+  return P.decks.length ? (deck().el.currentTime || 0) : 0;
+};
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /* ---------- audio graph ---------- */
@@ -89,6 +112,10 @@ function buildAudio() {
 }
 
 function applyEq() {
+  if (usingNative()) {
+    window.NativePlayer.setEqualizer(P.eq.on, P.eq.bands);
+    return;
+  }
   if (!P.ctx) return;
   const bands = P.eq.on ? P.eq.bands : FLAT;
   bands.forEach((g, i) => { P.filters[i].gain.value = g; });
@@ -96,6 +123,10 @@ function applyEq() {
 }
 
 function applyVolume() {
+  if (usingNative()) {
+    window.NativePlayer.setVolume(P.volume, P.muted, P.fade ?? 1);
+    return;
+  }
   if (P.master) P.master.gain.value = P.muted ? 0 : P.volume * P.volume * (P.fade ?? 1);   // P.fade: the sleep timer lowering the volume
 }
 
@@ -119,6 +150,13 @@ function endFade() {
 
 /* ---------- playing ---------- */
 function cueTrack(track, atTime = 0) {
+  if (usingNative()) {
+    window.NativePlayer.loadQueue(P.queue, P.pos, false, Math.max(0, Math.round((atTime || 0) * 1000)), P.shuffle, P.repeat);
+    window.NativePlayer.setVolume(P.volume, P.muted, P.fade ?? 1);
+    window.NativePlayer.setCrossfade(P.xf);
+    window.NativePlayer.setEqualizer(P.eq.on, P.eq.bands);
+    return;
+  }
   buildAudio();
   endFade();
   const d = deck();
@@ -128,6 +166,11 @@ function cueTrack(track, atTime = 0) {
 }
 
 async function startTrack(track, seconds = 0) {
+  if (usingNative()) {
+    window.NativePlayer.jump(P.pos, Math.max(0, Math.round(seconds || 0)));
+    trackChanged();
+    return;
+  }
   buildAudio();
   try { await P.ctx.resume(); } catch (e) { /* the bar still shows the song */ }
   const old = deck();
@@ -166,6 +209,7 @@ function hasNext() { return P.pos + 1 < P.queue.length || (P.repeat === "all" &&
 
 function advance(auto, skipBroken = false) {
   if (!P.queue.length) return;
+  if (usingNative() && !auto) { window.NativePlayer.next(); return; }
   if (auto && SL.mode === "song") {      // the sleep timer waits for this song to end: no crossfade into the next, no next
     const el = deck().el;
     if (el.ended || (isFinite(el.duration) && el.duration - el.currentTime < .8)) finishSleep();
@@ -187,11 +231,13 @@ function goTo(position, seconds = QUICK_FADE) {
   const track = trackOf(P.queue[position]);
   if (!track) return;
   P.pos = position;
+  if (usingNative()) { window.NativePlayer.jump(position, Math.round(seconds || 0)); trackChanged(); return; }
   startTrack(track, reduced() ? 0 : seconds);
 }
 
 function previous() {
   if (!P.queue.length) return;
+  if (usingNative()) { window.NativePlayer.previous(); return; }
   if (deck().el.currentTime > 3 || P.pos <= 0 && P.repeat !== "all") { deck().el.currentTime = 0; return; }
   goTo(P.pos <= 0 ? P.queue.length - 1 : P.pos - 1);
 }
@@ -199,6 +245,7 @@ function previous() {
 function toggle() {
   if (!current()) return;
   P.askedAt = Date.now();     // androidmedia.js tells a pause the user asked for from one that Android did (another app took the audio)
+  if (usingNative()) { window.NativePlayer.toggle(); return; }
   buildAudio();
   if (deck().el.paused) {
     if (!deck().el.getAttribute("src")) { cueTrack(current(), P.resume || 0); P.resume = 0; }   // it was unloaded to be tagged
@@ -208,8 +255,18 @@ function toggle() {
 }
 
 function seek(seconds) {
-  if (!current() || !isFinite(deck().el.duration)) return;
-  deck().el.currentTime = clamp(seconds, 0, deck().el.duration);
+  if (!current()) return;
+  const dur = durationSec();
+  if (!(dur > 0)) return;
+  const target = clamp(seconds, 0, dur);
+  if (usingNative()) {
+    P.nativeState.positionMs = Math.round(target * 1000);
+    P.nativeState.updatedAt = Date.now();
+    window.NativePlayer.seek(target);
+    paint();
+    return;
+  }
+  deck().el.currentTime = target;
   paint();
 }
 
@@ -232,7 +289,20 @@ function playList(ids, startId) {
   P.original = [...ids];
   if (P.shuffle) { P.queue = [start, ...shuffled(ids.filter(id => id !== start))]; P.pos = 0; }
   else { P.queue = [...ids]; P.pos = Math.max(0, ids.indexOf(start)); }
-  startTrack(current(), 0);
+  if (usingNative()) {
+    P.nativeState.id = P.queue[P.pos] || "";
+    P.nativeState.pos = P.pos;
+    P.nativeState.playing = true;
+    P.nativeState.positionMs = 0;
+    P.nativeState.updatedAt = Date.now();
+    window.NativePlayer.loadQueue(P.queue, P.pos, true, 0, P.shuffle, P.repeat);
+    window.NativePlayer.setVolume(P.volume, P.muted, P.fade ?? 1);
+    window.NativePlayer.setCrossfade(P.xf);
+    window.NativePlayer.setEqualizer(P.eq.on, P.eq.bands);
+    trackChanged();
+  } else {
+    startTrack(current(), 0);
+  }
   renderQueue(); saveSoon();
 }
 
@@ -246,12 +316,17 @@ function setShuffle(on) {
     const kept = P.original.filter(x => trackOf(x));
     if (kept.includes(id)) { P.queue = kept; P.pos = kept.indexOf(id); }
   }
+  if (usingNative()) {
+    window.NativePlayer.setShuffle(P.shuffle);
+    window.NativePlayer.updateOrder(P.queue, P.pos);
+  }
   render(); renderQueue(); saveSoon();
   if (window.__nativeMedia) window.__nativeMedia();      // the phone's notification shows the shuffle state
 }
 
 function cycleRepeat() {
   P.repeat = { off: "all", all: "one", one: "off" }[P.repeat];
+  if (usingNative()) window.NativePlayer.setRepeat(P.repeat);
   render(); saveSoon();
 }
 
@@ -260,6 +335,7 @@ function enqueue(id, asNext, source) {
   if (!P.queue.length) return playList([id], id);
   P.original = null;
   P.queue.splice(asNext ? P.pos + 1 : P.queue.length, 0, id);
+  if (usingNative()) window.NativePlayer.updateOrder(P.queue, P.pos);
   flyToQueue(source);
   toast(asNext ? "Sonará a continuación." : "Añadida a la cola.");
   renderQueue(); saveSoon();
@@ -293,11 +369,21 @@ function removeFromQueue(index) {
   if (index < P.pos) P.pos--;
   if (!P.queue.length) {
     P.pos = -1;
-    if (P.decks.length) { P.askedAt = Date.now(); deck().el.pause(); deck().el.removeAttribute("src"); deck().el.load(); }
+    if (usingNative()) window.NativePlayer.loadQueue([], -1, false, 0, P.shuffle, P.repeat);
+    else if (P.decks.length) { P.askedAt = Date.now(); deck().el.pause(); deck().el.removeAttribute("src"); deck().el.load(); }
   } else if (wasCurrent) {
     if (P.pos >= P.queue.length) P.pos = P.queue.length - 1;   // it was the last one: the new last one is cued, not played
-    else if (wasPlaying) { startTrack(current(), QUICK_FADE); return renderQueue(), saveSoon(); }
-    if (!wasPlaying || index >= P.queue.length) { P.askedAt = Date.now(); deck().el.pause(); cueTrack(current()); }
+    else if (wasPlaying) {
+      if (usingNative()) window.NativePlayer.loadQueue(P.queue, P.pos, true, 0, P.shuffle, P.repeat);
+      else startTrack(current(), QUICK_FADE);
+      return renderQueue(), saveSoon();
+    }
+    if (!wasPlaying || index >= P.queue.length) {
+      if (!usingNative() && P.decks.length) { P.askedAt = Date.now(); deck().el.pause(); }
+      cueTrack(current());
+    }
+  } else if (usingNative()) {
+    window.NativePlayer.updateOrder(P.queue, P.pos);
   }
   trackChanged(); renderQueue(); saveSoon();
 }
@@ -309,6 +395,7 @@ function moveInQueue(from, to) {
   const [moved] = P.queue.splice(from, 1);
   P.queue.splice(to, 0, moved);
   P.pos = P.queue.indexOf(id);
+  if (usingNative()) window.NativePlayer.updateOrder(P.queue, P.pos);
   renderQueue(); saveSoon();
 }
 
@@ -316,6 +403,7 @@ function clearQueue() {
   const id = P.queue[P.pos];
   P.original = null;
   P.queue = id ? [id] : []; P.pos = id ? 0 : -1;
+  if (usingNative()) window.NativePlayer.updateOrder(P.queue, P.pos);
   renderQueue(); saveSoon();
 }
 
@@ -439,10 +527,10 @@ function setArm(angle, ms, lifted, ease = "linear") {
    loaded it rests clear of the record. */
 function armPlace() {
   const track = current();
-  if (!track || !P.decks.length) return { angle: ARM.rest, lifted: true };
-  const el = deck().el, dur = isFinite(el.duration) && el.duration > 0 ? el.duration : track.duration || 0;
-  const base = ARM.out - (ARM.out - ARM.inn) * clamp(dur ? (el.currentTime || 0) / dur : 0, 0, 1);
-  return el.paused ? { angle: base + ARM.lift, lifted: true } : { angle: base, lifted: false };
+  if (!track || (!usingNative() && !P.decks.length)) return { angle: ARM.rest, lifted: true };
+  const dur = durationSec(), cur = currentTimeSec();
+  const base = ARM.out - (ARM.out - ARM.inn) * clamp(dur ? cur / dur : 0, 0, 1);
+  return !isPlaying() ? { angle: base + ARM.lift, lifted: true } : { angle: base, lifted: false };
 }
 
 /* Called on every tick: the needle follows the playing time in small steps; when the time jumps (the bar is dragged, a seek) or
@@ -474,12 +562,12 @@ async function armBack() {
 
 function paint() {
   const track = current();
-  if (!track || !P.decks.length) return;
-  const el = deck().el, dur = isFinite(el.duration) && el.duration > 0 ? el.duration : track.duration || 0;
+  if (!track || (!usingNative() && !P.decks.length)) return;
+  const dur = durationSec(), cur = currentTimeSec();
   const bar = $("#pl-progress");
   bar.max = String(dur || 1);
-  if (!P.dragging) bar.value = String(Math.min(el.currentTime || 0, dur || 1));
-  const shown = P.dragging ? +bar.value : el.currentTime || 0;
+  if (!P.dragging) bar.value = String(Math.min(cur, dur || 1));
+  const shown = P.dragging ? +bar.value : cur;
   bar.style.setProperty("--p", dur ? (shown / dur * 100) + "%" : "0%");
   paintArm();
   $("#pl-cur").textContent = fmt(Math.floor(shown));
@@ -494,15 +582,19 @@ function paintVolume() {
 }
 
 function tick() {
-  if (!P.decks.length) return;
-  paint();
-  const el = deck().el;
+  if (!usingNative() && !P.decks.length) return;
+  if (!document.hidden) paint();
+  const el = P.decks.length ? deck().el : null;
   countListening(el);
-  if (!el.paused && P.xf > 0 && P.repeat !== "one" && !P.fading && hasNext()) {
+  if (!usingNative() && el && !el.paused && P.xf > 0 && P.repeat !== "one" && !P.fading && hasNext()) {
     const left = el.duration - el.currentTime;
     if (isFinite(left) && el.duration > P.xf * 2 && left <= P.xf) advance(true);
   }
-  if (Date.now() - P.lastSaved > 5000 && !el.paused) { P.lastSaved = Date.now(); call("save_player", snapshot()); }
+  if (!document.hidden && Date.now() - P.lastSaved > 5000 && isPlaying()) {
+    const snap = snapshot(), snapJson = JSON.stringify(snap);
+    P.lastSaved = Date.now();
+    if (snapJson !== P.lastSnapJson) { P.lastSnapJson = snapJson; call("save_player", snap); }
+  }
 }
 
 // inside the Android app: the notification and the lock screen (androidmedia.js). Android's WebView may not have navigator.mediaSession at
@@ -709,20 +801,37 @@ function togglePanel(which) {
 }
 const closePanels = () => togglePanel(null);
 
-function renderQueue() {
-  const panel = $("#pl-queue-panel");
-  if (panel.classList.contains("hidden")) return;
-  const list = $("#q-list");
-  if (!P.queue.length) { list.innerHTML = '<p class="muted small q-empty">La cola está vacía. Elige una canción en la biblioteca.</p>'; return; }
-  list.innerHTML = P.queue.map((id, i) => {
-    const t = trackOf(id);
-    if (!t) return "";
-    return `<div class="q-row${i === P.pos ? " now" : ""}" draggable="true" data-i="${i}">
+function qRowHTML(id, i) {
+  const t = trackOf(id);
+  if (!t) return "";
+  return `<div class="q-row${i === P.pos ? " now" : ""}" draggable="true" data-i="${i}">
       <span class="q-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc((t.title || "♪").trim().charAt(0).toUpperCase())}</span>${coverHTML(t)}<i class="q-eq" aria-hidden="true"><b></b><b></b><b></b></i></span>
       <span class="q-t"><b>${esc(t.title)}</b><span class="muted small">${esc(t.artist || "Artista desconocido")}</span></span>
       <button class="icon-btn q-grip" type="button" aria-label="Arrastrar para reordenar" title="Arrastrar para reordenar"><svg viewBox="0 0 24 24"><path d="M5 9h14M5 15h14"/></svg></button>
       <button class="icon-btn q-rm" type="button" data-rm="${i}" aria-label="Quitar de la cola" title="Quitar de la cola"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`;
-  }).join("");
+}
+
+function renderQueue() {
+  const panel = $("#pl-queue-panel");
+  if (panel.classList.contains("hidden")) return;
+  const list = $("#q-list");
+  if (P.qVirtual) { P.qVirtual.destroy(); P.qVirtual = null; }
+  list.classList.toggle("virtual", P.queue.length > 80);
+  if (!P.queue.length) { list.innerHTML = '<p class="muted small q-empty">La cola está vacía. Elige una canción en la biblioteca.</p>'; return; }
+  if (typeof window.mountVirtualList === "function") {
+    P.qVirtual = window.mountVirtualList({
+      scroller: panel,
+      container: list,
+      items: P.queue,
+      rowHeight: 54,
+      overscan: 12,
+      threshold: 80,
+      renderRow: qRowHTML,
+    });
+    if (P.pos >= 0) P.qVirtual.scrollToIndex(P.pos);
+    return;
+  }
+  list.innerHTML = P.queue.map(qRowHTML).join("");
   const now = $(".q-row.now", list);
   if (now) now.scrollIntoView({ block: "nearest" });
 }
@@ -895,13 +1004,13 @@ function paintCrossfade() {
 
 /* ---------- remembering ---------- */
 function snapshot() {
-  const el = P.decks.length ? deck().el : null;
+  const curSec = currentTimeSec();
   return {
     volume: P.volume, muted: P.muted, xf: P.xf, shuffle: P.shuffle, repeat: P.repeat, pulse: P.pulseOn, pulseMobile: P.pulseOn, tab: L.tab,
     eq: { on: P.eq.on, bands: P.eq.bands, preset: P.eq.preset },
     custom: P.custom.map(c => ({ id: c.id, name: c.name, bands: c.bands })),
     queue: P.queue.slice(0, MAX_SAVED_QUEUE), pos: P.pos, track: P.queue[P.pos] || "", recent: P.recent,
-    time: el && isFinite(el.currentTime) ? Math.floor(el.currentTime) : 0,
+    time: isFinite(curSec) ? Math.floor(curSec) : 0,
   };
 }
 
@@ -957,7 +1066,7 @@ const durationText = secs => {
 function visibleTracks() {
   const q = P.q.trim().toLocaleLowerCase();
   const base = baseTracks();
-  const list = q ? base.filter(t => `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase().includes(q)) : [...base];
+  const list = q ? base.filter(t => (t._search || (t._search = `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase())).includes(q)) : [...base];
   if (L.open) return list;
   const by = {
     artist: (a, b) => (!a.artist - !b.artist) || a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title),   // songs without artist go last
@@ -972,10 +1081,25 @@ const ICON_HEART = '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0
 const ICON_TAG ='<svg viewBox="0 0 24 24"><path d="M3 12V4h8l9 9-8 8z"/><circle cx="7.5" cy="8.5" r="1"/></svg>';
 const ICON_ADD = '<svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h6M18 14v6M15 17h6"/></svg>';
 
+function libRowHTML(t, i, playing, virtualized) {
+  return `<div class="lib-row${t.id === playing ? " playing" : ""}" role="listitem" tabindex="0" data-id="${esc(t.id)}"${virtualized ? "" : ` style="--i:${i}"`}>
+    <span class="lib-n">${i + 1}</span>
+    <span class="lib-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc((t.title || "♪").trim().charAt(0).toUpperCase())}</span>${coverHTML(t)}<i class="q-eq" aria-hidden="true"><b></b><b></b><b></b></i></span>
+    <span class="lib-t"><b>${esc(t.title)}${t.complete ? "" : '<i class="lib-flag" title="Le faltan etiquetas o la portada" aria-label="Etiquetas incompletas"></i>'}</b><span class="muted small">${esc(t.artist || "Artista desconocido")}</span></span>
+    <span class="lib-album muted">${esc(t.album)}</span>
+    <span class="lib-act"><button type="button" class="icon-btn" data-act="next" title="Reproducir a continuación" aria-label="Reproducir a continuación">${ICON_NEXT}</button>
+      <button type="button" class="icon-btn" data-act="add" title="Añadir a la cola" aria-label="Añadir a la cola">${ICON_ADD}</button>
+      <button type="button" class="icon-btn" data-act="tags" title="Completar etiquetas de esta canción" aria-label="Completar etiquetas de esta canción">${ICON_TAG}</button>
+      <button type="button" class="icon-btn" data-act="more" title="Más opciones" aria-label="Más opciones" aria-haspopup="menu">${ICON_MORE}</button></span>
+    <button type="button" class="icon-btn heart${L.liked.has(t.id) ? " on" : ""}" data-act="like" aria-pressed="${L.liked.has(t.id)}" title="${L.liked.has(t.id) ? "Quitar de Me gusta" : "Me gusta"}" aria-label="Me gusta">${ICON_HEART}</button>
+    <span class="lib-dur muted">${t.duration ? fmt(t.duration) : "—"}</span></div>`;
+}
+
 function renderSongList() {
   const list = visibleTracks(), box = $("#lib-list"), empty = $("#lib-empty");
   $$("#lib-play-all, #lib-shuffle").forEach(b => b.disabled = !list.length);
   empty.classList.toggle("hidden", !!list.length);
+  if (P.libVirtual) { P.libVirtual.destroy(); P.libVirtual = null; }
   if (!list.length) {
     box.innerHTML = "";
     const none = !baseTracks().length;
@@ -989,23 +1113,35 @@ function renderSongList() {
     return;
   }
   const playing = current() && current().id;
-  box.innerHTML = list.map((t, i) => `<div class="lib-row${t.id === playing ? " playing" : ""}" role="listitem" tabindex="0" data-id="${esc(t.id)}" style="--i:${i}">
-    <span class="lib-n">${i + 1}</span>
-    <span class="lib-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc((t.title || "♪").trim().charAt(0).toUpperCase())}</span>${coverHTML(t)}<i class="q-eq" aria-hidden="true"><b></b><b></b><b></b></i></span>
-    <span class="lib-t"><b>${esc(t.title)}${t.complete ? "" : '<i class="lib-flag" title="Le faltan etiquetas o la portada" aria-label="Etiquetas incompletas"></i>'}</b><span class="muted small">${esc(t.artist || "Artista desconocido")}</span></span>
-    <span class="lib-album muted">${esc(t.album)}</span>
-    <span class="lib-act"><button type="button" class="icon-btn" data-act="next" title="Reproducir a continuación" aria-label="Reproducir a continuación">${ICON_NEXT}</button>
-      <button type="button" class="icon-btn" data-act="add" title="Añadir a la cola" aria-label="Añadir a la cola">${ICON_ADD}</button>
-      <button type="button" class="icon-btn" data-act="tags" title="Completar etiquetas de esta canción" aria-label="Completar etiquetas de esta canción">${ICON_TAG}</button>
-      <button type="button" class="icon-btn" data-act="more" title="Más opciones" aria-label="Más opciones" aria-haspopup="menu">${ICON_MORE}</button></span>
-    <button type="button" class="icon-btn heart${L.liked.has(t.id) ? " on" : ""}" data-act="like" aria-pressed="${L.liked.has(t.id)}" title="${L.liked.has(t.id) ? "Quitar de Me gusta" : "Me gusta"}" aria-label="Me gusta">${ICON_HEART}</button>
-    <span class="lib-dur muted">${t.duration ? fmt(t.duration) : "—"}</span></div>`).join("");
+  const virtualized = list.length > 80;
+  box.classList.toggle("virtual", virtualized);
+  if (typeof window.mountVirtualList === "function") {
+    P.libVirtual = window.mountVirtualList({
+      scroller: $("#lib-scroll"),
+      container: box,
+      items: list,
+      rowHeight: window.innerWidth <= 760 ? 64 : 62,
+      overscan: 12,
+      threshold: 80,
+      renderRow: (t, i) => libRowHTML(t, i, playing, virtualized),
+    });
+    return;
+  }
+  box.innerHTML = list.map((t, i) => libRowHTML(t, i, playing, virtualized)).join("");
 }
 
 /* Hands songs of the library to "Completar etiquetas" (tags.js). Writing tags replaces the file, which Windows refuses while
    it is being read, so a song that is loaded in the player is unloaded first; play brings it back where it was. */
 function releaseFile(ids) {
   const track = current();
+  if (usingNative()) {
+    window.NativePlayer.release(ids);
+    if (track && ids.includes(track.id)) {
+      P.resume = currentTimeSec();
+      render();
+    }
+    return;
+  }
   if (!track || !ids.includes(track.id) || !P.decks.length || !deck().el.getAttribute("src")) return;
   P.resume = deck().el.currentTime;
   P.askedAt = Date.now();
@@ -1032,8 +1168,16 @@ async function loadLibrary() {
   const r = await call("library_list");
   if (r.error) return false;
   P.tracks = r.tracks || [];
-  P.byId = new Map(P.tracks.map(t => [t.id, t]));
-  P.tracks.forEach(t => P.seen.set(t.id, t));   // a song that plays keeps its bar even if the next scan no longer lists it
+  P.byId = new Map();
+  for (const t of P.tracks) {
+    t._search = `${t.title || ""} ${t.artist || ""} ${t.album || ""}`.toLocaleLowerCase();
+    P.byId.set(t.id, t);
+    P.seen.set(t.id, t);   // a song that plays keeps its bar even if the next scan no longer lists it
+  }
+  while (P.seen.size > MAX_SEEN) {
+    const oldestKey = P.seen.keys().next().value;
+    P.seen.delete(oldestKey);
+  }
   await loadCollections();
   return true;
 }
@@ -1130,7 +1274,7 @@ async function deleteTracks(ids) {
   const ok = await confirmDialog({
     title: one ? "¿Eliminar esta canción?" : `¿Eliminar ${tracks.length} canciones?`,
     text: onAndroid()
-      ? (one ? `«${tracks[0].title}»${tracks[0].artist ? " de " + tracks[0].artist : ""} se quita de la biblioteca de este teléfono.${copyNote}` : "Se quitan de la biblioteca de este teléfono.")
+      ? (one ? `«${tracks[0].title}»${tracks[0].artist ? " de " + tracks[0].artist : ""} se mueve a la Papelera de Burdamix (se conserva 30 días en Configuración).${copyNote}` : "Se mueven a la Papelera de Burdamix (30 días).")
       : (one ? `«${tracks[0].title}»${tracks[0].artist ? " de " + tracks[0].artist : ""} se manda a la Papelera de Reciclaje: puedes recuperarla desde allí.${copyNote}`
              : "Se mandan a la Papelera de Reciclaje: puedes recuperarlas desde allí."),
     ok: onAndroid() ? "Eliminar" : "Mandar a la Papelera", danger: true,
@@ -1228,8 +1372,8 @@ function wireKeys() {
     const onRange = t.type === "range";
     switch (ev.key) {
       case " ": if (t.closest && t.closest("button, a")) return; ev.preventDefault(); toggle(); break;
-      case "ArrowRight": if (onRange) return; ev.preventDefault(); ev.shiftKey ? advance(false) : seek(deck().el.currentTime + 5); break;
-      case "ArrowLeft": if (onRange) return; ev.preventDefault(); ev.shiftKey ? previous() : seek(deck().el.currentTime - 5); break;
+      case "ArrowRight": if (onRange) return; ev.preventDefault(); ev.shiftKey ? advance(false) : seek(currentTimeSec() + 5); break;
+      case "ArrowLeft": if (onRange) return; ev.preventDefault(); ev.shiftKey ? previous() : seek(currentTimeSec() - 5); break;
       case "ArrowUp": if (onRange) return; ev.preventDefault(); setVolume(P.volume + .05); break;
       case "ArrowDown": if (onRange) return; ev.preventDefault(); setVolume(P.volume - .05); break;
       case "m": case "M": P.muted = !P.muted; applyVolume(); paintVolume(); saveSoon(); break;
@@ -1259,7 +1403,7 @@ function wireBar() {
   const bar = $("#pl-progress");
   bar.addEventListener("input", () => { P.dragging = true; paint(); });   // the thumb is the user's until they let go
   bar.addEventListener("change", () => { P.dragging = false; seek(+bar.value); });
-  $("#xf").oninput = ev => { P.xf = +ev.target.value; paintCrossfade(); saveSoon(); };
+  $("#xf").oninput = ev => { P.xf = +ev.target.value; paintCrossfade(); if (usingNative()) window.NativePlayer.setCrossfade(P.xf); saveSoon(); };
   $("#viz-on").onchange = ev => setPulse(ev.target.checked);
   document.addEventListener("click", ev => {
     // the path is taken at the click: a button the panel redraws is already out of the page when this runs
@@ -1279,8 +1423,40 @@ const Player = {
     wireBar(); wireQueue(); wireLibrary(); wireCrate(); wireLyrics(); wireSleep(); wireStats(); wireKeys();
     setPulse(P.pulseOn);
     setArm(ARM.rest, 0, true);        // nothing loaded yet: the needle rests clear of the record
+    if (usingNative()) {
+      window.__onNativePlayerState = s => {
+        const prevId = P.nativeState.id;
+        const prevPlaying = !!P.nativeState.playing;
+        P.nativeState = { ...P.nativeState, ...s, updatedAt: Date.now() };
+        if (typeof s.pos === "number" && s.pos >= 0 && s.pos < P.queue.length && P.queue[s.pos] === s.id) {
+          P.pos = s.pos;
+        } else if (s.id && P.queue.includes(s.id)) {
+          const foundIdx = P.queue.indexOf(s.id);
+          if (foundIdx >= 0) P.pos = foundIdx;
+        }
+        if (s.id && s.id !== prevId) {
+          trackChanged();
+        } else {
+          if (prevPlaying !== !!s.playing) render();
+          else paint();
+        }
+      };
+      // Sync live state immediately if playback continued while WebView was closed/recreated
+      const live = window.NativePlayer.state();
+      if (live && live.has) P.nativeState = { ...P.nativeState, ...live, updatedAt: Date.now() };
+    }
     P.timer = setInterval(tick, TICK);
-    if (await loadLibrary()) restoreQueue(await call("get_player"));
+    if (await loadLibrary()) {
+      if (usingNative() && P.nativeState.has && P.nativeState.id && trackOf(P.nativeState.id)) {
+        const saved = await call("get_player");
+        const ids = Array.isArray(saved.queue) ? saved.queue.filter(id => typeof id === "string" && trackOf(id)) : [];
+        P.queue = ids.includes(P.nativeState.id) ? ids : [P.nativeState.id];
+        P.pos = Math.max(0, P.queue.indexOf(P.nativeState.id));
+        trackChanged();
+      } else {
+        restoreQueue(await call("get_player"));
+      }
+    }
     P.ready = true;
   },
   open: openLibrary,
