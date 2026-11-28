@@ -485,13 +485,14 @@ button.card:active { transform: scale(.985); }
 
 /* ---------- Vinilo nocturno: background, glass, motion ---------- */
 .bg { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; background: var(--bg); }
-.bg i { position: absolute; border-radius: 50%; will-change: transform; animation: drift 24s infinite alternate ease-in-out; }
+.bg i { position: absolute; border-radius: 50%; animation: drift 24s infinite alternate ease-in-out; }
+#app.audio-on:not(.paused) .bg i { will-change: transform; }
 .bg .b1 { width: 760px; height: 760px; left: -160px; top: -240px; background: radial-gradient(closest-side, rgba(70, 184, 42, .5), transparent); }
 .bg .b2 { width: 820px; height: 820px; right: -240px; top: 10%; background: radial-gradient(closest-side, rgba(122, 60, 255, .36), transparent); animation-duration: 31s; }
 .bg .b3 { width: 900px; height: 900px; left: 30%; bottom: -520px; background: radial-gradient(closest-side, rgba(255, 79, 139, .26), transparent); animation-duration: 37s; }
 @keyframes drift { to { transform: translate3d(140px, 90px, 0) scale(1.22); } }
 .bg .glow { position: absolute; inset: 0; background: radial-gradient(520px circle at var(--mx, 60%) var(--my, 30%), color-mix(in srgb, var(--accent) 9%, transparent), transparent 62%); animation: none; border-radius: 0; }
-#app.paused .bg i, #app.paused .vinyl { animation-play-state: paused; }
+#app.paused .bg i, #app.paused .vinyl, #app:not([data-view="home"]) .vinyl { animation-play-state: paused; }
 
 .vinyl { position: absolute; z-index: 0; right: -90px; top: 28px; width: 360px; height: 360px; border-radius: 50%; pointer-events: none;
   background: repeating-radial-gradient(circle at center, #101210 0 2px, #1a1d1a 3px 4px); box-shadow: 0 30px 80px rgba(0, 0, 0, .55);

@@ -117,22 +117,30 @@
 
   /* ---------- KeepAliveService while downloading or completing tags ---------- */
   if (has("keepAlive")) {
-    let keeping = "";
-    setInterval(() => {
-      let text = "";
+    let keeping = "", keepTimer = 0;
+    const syncKeepAlive = () => {
+      clearTimeout(keepTimer);
+      let text = "", busy = false;
       try {
         if (typeof S !== "undefined" && S.running) {
+          busy = true;
           const k = typeof counts === "function" ? counts() : null;
           text = k && k.ok ? `Descargando canciones… ${k.ok} listas` : "Descargando canciones…";
         } else if (typeof T !== "undefined" && (T.running || T.applying)) {
+          busy = true;
           text = "Completando etiquetas…";
         }
       } catch (e) {
-        text = typeof S !== "undefined" && S.running ? "Descargando canciones…" : text;
+        if (typeof S !== "undefined" && S.running) { busy = true; text = "Descargando canciones…"; }
       }
-      if (text === keeping) return;
-      keeping = text;
-      try { host.keepAlive(!!text, text); } catch (e) { /* keep-alive is best-effort */ }
-    }, 1500);
+      if (text !== keeping) {
+        keeping = text;
+        try { host.keepAlive(!!text, text); } catch (e) { /* keep-alive is best-effort */ }
+      }
+      keepTimer = setTimeout(syncKeepAlive, busy ? 1500 : 8000);
+    };
+    window.__syncKeepAlive = syncKeepAlive;
+    document.addEventListener("visibilitychange", syncKeepAlive);
+    syncKeepAlive();
   }
 })();

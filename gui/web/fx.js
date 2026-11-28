@@ -6,6 +6,7 @@
   document.addEventListener("visibilitychange", () => app.classList.toggle("paused", document.hidden));
   if (!fine.matches) return;
 
+  const glow = app.querySelector(".bg .glow") || app;
   const MAGNETIC = ".btn.primary, .send";
   let frame = 0, ev = null, held = null;
   const release = el => { if (el) el.style.translate = ""; };
@@ -14,8 +15,8 @@
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      app.style.setProperty("--mx", ev.clientX + "px");
-      app.style.setProperty("--my", ev.clientY + "px");
+      glow.style.setProperty("--mx", ev.clientX + "px");
+      glow.style.setProperty("--my", ev.clientY + "px");
       if (calm.matches) return;
       const el = ev.target.closest && ev.target.closest(MAGNETIC);
       if (held && held !== el) release(held);

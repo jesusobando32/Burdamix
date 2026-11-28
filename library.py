@@ -216,10 +216,17 @@ class MediaServer:
         self.token = secrets.token_urlsafe(16)
         self._covers = OrderedDict()
         self._covers_lock = threading.Lock()
+        self._max_covers = 80 if os.environ.get("BURDAMIX_PLATFORM") == "android" else COVERS_KEPT
+        self._disk_writes = 0
         self._cover_cache_dir = cover_cache_dir
         self._server = None
         self._start_lock = threading.Lock()
         self.port = 0
+
+    def clear_memory_cache(self):
+        """Release cached cover thumbnails from RAM (e.g. on Android low-memory signals)."""
+        with self._covers_lock:
+            self._covers.clear()
 
     def start(self):
         with self._start_lock:
@@ -388,7 +395,7 @@ class MediaServer:
                 with open(disk_path, "rb") as f:
                     jpeg = f.read()
                 with self._covers_lock:
-                    if len(self._covers) >= COVERS_KEPT:
+                    while len(self._covers) >= self._max_covers:
                         self._covers.popitem(last=False)
                     self._covers[key] = jpeg
                 return jpeg
@@ -400,9 +407,15 @@ class MediaServer:
         if data:
             try:
                 image = Image.open(io.BytesIO(data))
+                if getattr(image, "format", None) == "JPEG":
+                    try:
+                        image.draft("RGB", (COVER_SIZE * 2, COVER_SIZE * 2))
+                    except Exception:
+                        pass
                 image.load()
                 image = image.convert("RGB")
-                image.thumbnail((COVER_SIZE, COVER_SIZE), Image.LANCZOS)
+                resample = getattr(getattr(Image, "Resampling", Image), "BILINEAR", getattr(Image, "BILINEAR", Image.LANCZOS))
+                image.thumbnail((COVER_SIZE, COVER_SIZE), resample)
                 out = io.BytesIO()
                 image.save(out, "JPEG", quality=82)
                 jpeg = out.getvalue()
@@ -414,11 +427,15 @@ class MediaServer:
                 with open(disk_path + ".tmp", "wb") as f:
                     f.write(jpeg)
                 os.replace(disk_path + ".tmp", disk_path)
-                self._prune_disk_cache()
+                with self._covers_lock:
+                    self._disk_writes += 1
+                    should_prune = (self._disk_writes % 25) == 0
+                if should_prune:
+                    self._prune_disk_cache()
             except OSError:
                 pass
         with self._covers_lock:
-            if len(self._covers) >= COVERS_KEPT:
+            while len(self._covers) >= self._max_covers:
                 self._covers.popitem(last=False)
             self._covers[key] = jpeg
         return jpeg

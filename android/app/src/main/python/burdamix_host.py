@@ -137,6 +137,19 @@ def busy():
     return bool(getattr(api, "_busy", False) or getattr(getattr(api, "_tags", None), "_busy", False))
 
 
+def trim_memory():
+    """Free non-essential in-memory caches (cover thumbnails & GC) on Android low-memory signals."""
+    api = _api
+    if api is None:
+        return False
+    fn = getattr(api, "trim_memory", None)
+    if callable(fn):
+        fn()
+    import gc
+    gc.collect()
+    return True
+
+
 def methods():
     """The names the page may call, as JSON text."""
     return json.dumps(bridge.methods(_api, HIDDEN))

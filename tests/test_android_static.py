@@ -283,3 +283,27 @@ def test_gapless_loudness_haptics_battery_and_spotify_share_contracts():
 
     player_js = read(WEB, "player.js")
     assert "Sonando ahora" in player_js and "A continuación" in player_js and "q-hist" in player_js
+
+
+def test_performance_battery_and_ram_contracts():
+    activity = read(KOTLIN, "WebActivity.kt")
+    assert "override fun onTrimMemory(" in activity
+    assert "web.onPause()" in activity and "web.onResume()" in activity
+    assert "setUiVisible(true)" in activity and "setUiVisible(false)" in activity
+
+    engine = read(KOTLIN, "NativeAudioEngine.kt")
+    assert "fun setUiVisible(" in engine and "uiVisible" in engine
+
+    host = read(APP, "python", "burdamix_host.py")
+    assert "def trim_memory(" in host
+
+    pcss = read(WEB, "player.css")
+    assert "transform: scaleY(" in pcss and "@keyframes bars" in pcss
+
+    fx = read(WEB, "fx.js")
+    assert ".bg .glow" in fx
+
+    player_js = read(WEB, "player.js")
+    assert "syncTickTimer" in player_js and "Intl.Collator" in player_js
+    lyrics_js = read(WEB, "lyrics.js")
+    assert "syncLyricsTimer" in lyrics_js and "lineEls" in lyrics_js

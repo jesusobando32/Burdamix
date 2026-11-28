@@ -75,10 +75,26 @@ class NativeAudioEngine(
     private var userPauseRequested = false
     private var crossfading = false
     private var crossfadeStartMs = 0L
+    @Volatile private var uiVisible = true
+    private var lastEmittedPlaying: Boolean? = null
+    private var lastEmittedId: String = ""
     private var consecutiveErrors = 0
     private var unexpectedStops = 0
     private var trackTransitionInFlight = false
     private val recentEvents = ArrayDeque<JSONObject>(50)
+
+    fun setUiVisible(visible: Boolean) {
+        uiVisible = visible
+        main.post {
+            if (visible) {
+                emitState()
+                if (primary.isPlaying) {
+                    main.removeCallbacks(progressTick)
+                    main.post(progressTick)
+                }
+            }
+        }
+    }
 
     private val crossfadeTick = object : Runnable {
         override fun run() {
@@ -104,16 +120,23 @@ class NativeAudioEngine(
         override fun run() {
             val dur = primary.duration
             val cur = primary.currentPosition
-            if (primary.isPlaying && crossfadeSec > 0 && repeatMode != "one" && !crossfading && hasNext() && dur > crossfadeSec * 2000L) {
-                val left = dur - cur
-                if (left in 100L..(crossfadeSec * 1000L)) {
-                    logEvent("crossfade_auto", currentTrack()?.id ?: "")
-                    advance(auto = true)
-                }
+            val xfWindowArmed = primary.isPlaying && crossfadeSec > 0 && repeatMode != "one" && !crossfading && hasNext() && dur > crossfadeSec * 2000L
+            val left = if (xfWindowArmed) (dur - cur) else Long.MAX_VALUE
+            if (xfWindowArmed && left in 100L..(crossfadeSec * 1000L)) {
+                logEvent("crossfade_auto", currentTrack()?.id ?: "")
+                advance(auto = true)
             }
-            emitState()
+            if (uiVisible) {
+                emitState()
+            }
             if (primary.isPlaying) {
-                main.postDelayed(this, 250L)
+                val delayMs = when {
+                    uiVisible -> 250L
+                    xfWindowArmed && left <= (crossfadeSec + 3) * 1000L -> 250L
+                    xfWindowArmed -> 1000L
+                    else -> 2000L
+                }
+                main.postDelayed(this, delayMs)
             }
         }
     }
@@ -770,6 +793,13 @@ class NativeAudioEngine(
     }
 
     private fun emitState() {
+        val nowPlaying = primary.isPlaying
+        val nowId = currentTrack()?.id ?: ""
+        if (!uiVisible && lastEmittedPlaying == nowPlaying && lastEmittedId == nowId) {
+            return
+        }
+        lastEmittedPlaying = nowPlaying
+        lastEmittedId = nowId
         onStateChanged(snapshotJson())
     }
 }

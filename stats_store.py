@@ -22,6 +22,16 @@ class Stats:
         self.path = path
         self.clock = clock
         self._lock = threading.Lock()
+        self._cache_sig = None
+        self._cached_events = []
+        self._cached_counts = None
+
+    def _file_sig(self):
+        try:
+            st = os.stat(self.path)
+            return (getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000)), st.st_size)
+        except OSError:
+            return None
 
     # --- the file ------------------------------------------------------------------------------------------------
 
@@ -36,6 +46,8 @@ class Stats:
                 os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
                 with open(self.path, "a", encoding="utf-8") as f:
                     f.write(line + "\n")
+                self._cache_sig = None
+                self._cached_counts = None
             return True
         except OSError:
             return False
@@ -45,30 +57,50 @@ class Stats:
         return value.strip()[:200] if isinstance(value, str) else ""
 
     def _events(self):
-        events = []
-        try:
-            with open(self.path, encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        ts, artist, title, album, seconds = json.loads(line)
-                        events.append((float(ts), str(artist), str(title), str(album), float(seconds)))
-                    except (ValueError, TypeError):
-                        continue   # a half-written or foreign line: the rest still counts
-        except OSError:
-            pass
-        return events
+        with self._lock:
+            sig = self._file_sig()
+            if sig is None:
+                self._cache_sig = None
+                self._cached_events = []
+                self._cached_counts = None
+                return []
+            if sig == self._cache_sig:
+                return list(self._cached_events)
+            events = []
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            ts, artist, title, album, seconds = json.loads(line)
+                            events.append((float(ts), str(artist), str(title), str(album), float(seconds)))
+                        except (ValueError, TypeError):
+                            continue   # a half-written or foreign line: the rest still counts
+            except OSError:
+                return []
+            self._cache_sig = sig
+            self._cached_events = events
+            self._cached_counts = None
+            return list(events)
 
     # --- what the screens ask ----------------------------------------------------------------------------------------
 
     def counts(self):
         """{(artist, title): (listens, when it was last heard)} with both names normalised: what the smart playlists use."""
+        with self._lock:
+            sig = self._file_sig()
+            if sig is not None and sig == self._cache_sig and self._cached_counts is not None:
+                return dict(self._cached_counts)
+        events = self._events()
         found = {}
-        for ts, artist, title, _, _ in self._events():
+        for ts, artist, title, _, _ in events:
             key = (normalize(artist), normalize(title))
             if key[0] and key[1]:
                 plays, last = found.get(key, (0, 0))
                 found[key] = (plays + 1, max(last, ts))
-        return found
+        with self._lock:
+            if self._cache_sig is not None or not events:
+                self._cached_counts = found
+        return dict(found)
 
     def summary(self, period="all"):
         now = self.clock()

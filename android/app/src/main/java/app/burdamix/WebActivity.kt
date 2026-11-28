@@ -237,6 +237,8 @@ class WebActivity : Activity() {
     override fun onStart() {
         super.onStart()
         uiVisible = true
+        if (::web.isInitialized) web.onResume()
+        PlaybackService.engineOrNull()?.setUiVisible(true)
         PlaybackService.onStateListener = { stateJson ->
             if (uiVisible && !isDestroyed) {
                 runOnUiThread {
@@ -264,7 +266,24 @@ class WebActivity : Activity() {
     override fun onStop() {
         uiVisible = false
         PlaybackService.onStateListener = null
+        PlaybackService.engineOrNull()?.setUiVisible(false)
+        if (::web.isInitialized) web.onPause()
         super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            runOnUiThread {
+                if (::web.isInitialized && !isDestroyed) {
+                    runCatching { web.clearCache(false) }
+                }
+            }
+            bridgePool.execute {
+                runCatching { host?.callAttr("trim_memory") }
+            }
+        }
     }
 
     override fun onDestroy() {

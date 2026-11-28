@@ -337,6 +337,7 @@ async function loadCollections() {
   L.liked = new Set(Array.isArray(state.liked) ? state.liked : []);
   L.mine = Array.isArray(state.playlists) ? state.playlists : [];
   L.smart = Array.isArray(state.smart) ? state.smart : [];
+  if (typeof P !== "undefined") P.colVer = (P.colVer || 0) + 1;
 }
 
 async function refreshCollections() {

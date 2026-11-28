@@ -116,6 +116,7 @@ class Api:
         self._window = None
         self._cover_tagger = None   # finds the pictures shown for searched songs (kept: it remembers what it found)
         self._library = library.Library(index_path=os.path.join(const.data_dir(), "library.db"))
+        self._scan_lock = threading.Lock()
         self._player_lock = threading.Lock()
         self._trash = trash.move_to_recycle_bin          # what deletes a song; the tests give it a stand-in
         self._trash_dir = None
@@ -565,8 +566,16 @@ class Api:
         """Every song in the downloads folder (plus extra Android roots), with the local addresses the page plays and shows covers from."""
         if not self._media.port:
             self._media.start()
-        tracks = [self._serialize_track(t) for t in self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())]
+        with self._scan_lock:
+            tracks = [self._serialize_track(t) for t in self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())]
         return {"tracks": tracks}
+
+    def trim_memory(self):
+        """Release non-essential in-memory caches on Android low-memory callbacks."""
+        media = getattr(self, "_media", None)
+        if media is not None and hasattr(media, "clear_memory_cache"):
+            media.clear_memory_cache()
+        return {"ok": True}
 
     def library_query(self, q="", kind="", group_name="", sort="artist", offset=0, limit=120):
         """Indexed paginated search over the library without exposing disk paths."""
