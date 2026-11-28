@@ -5,6 +5,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Environment
 import android.os.PowerManager
@@ -35,6 +37,16 @@ object Platform {
     fun notificationsEnabled(): Boolean = try {
         context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
     } catch (error: Exception) {
+        true
+    }
+
+    /** True when the active system network is Wi-Fi (or fallback true if network state is unavailable). */
+    @JvmStatic
+    fun isOnWifi(): Boolean = try {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    } catch (_: Exception) {
         true
     }
 

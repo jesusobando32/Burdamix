@@ -70,10 +70,12 @@ def _purge_old_trash(trash_dir, max_age_seconds=30 * 86400):
             pass
 
 
-def start(files_dir, music_dir, ffmpeg, lib_dirs, share_dir=None, old_music_dir=None, cache_dir=None, extra_music_dirs=None):
+def start(files_dir, music_dir, ffmpeg, lib_dirs, share_dir=None, old_music_dir=None, cache_dir=None, extra_music_dirs=None, app_version=None):
     """Prepares the environment and creates the Api. Must be called before the page loads."""
     global _api
     os.environ["BURDAMIX_PLATFORM"] = "android"
+    if app_version:
+        os.environ["BURDAMIX_APP_VERSION"] = str(app_version)
     if share_dir:
         os.environ["BURDAMIX_SHARE_DIR"] = share_dir
     if cache_dir:
@@ -126,6 +128,15 @@ def start(files_dir, music_dir, ffmpeg, lib_dirs, share_dir=None, old_music_dir=
         return bool(jclass("app.burdamix.Platform").openFolder(path or _api._downloads_dir()))
 
     _api.open_folder = open_folder
+
+    def _is_on_wifi():
+        try:
+            from java import jclass
+            return bool(jclass("app.burdamix.Platform").isOnWifi())
+        except Exception:
+            return True
+
+    _api._is_on_wifi = _is_on_wifi
 
 
 def busy():

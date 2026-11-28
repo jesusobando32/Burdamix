@@ -74,6 +74,7 @@ class WebActivity : Activity() {
                 val libPath = "${applicationInfo.nativeLibraryDir}:$ffmpegLibs"
                 val ffmpegBin = "${applicationInfo.nativeLibraryDir}/libffmpeg.so"
                 val extraJson = JSONArray(extraMusic.map { it.path }).toString()
+                val appVer = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }.getOrElse { "" }
                 pyHost.callAttr(
                     "start",
                     filesDir.path,
@@ -84,6 +85,7 @@ class WebActivity : Activity() {
                     old.path,
                     cacheDir.path,
                     extraJson,
+                    appVer,
                 )
                 host = pyHost
                 hostReady.complete(pyHost)
@@ -380,6 +382,9 @@ class WebActivity : Activity() {
 
         @JavascriptInterface
         fun openNotificationSettings(): Boolean = Platform.openNotificationSettings()
+
+        @JavascriptInterface
+        fun isOnWifi(): Boolean = Platform.isOnWifi()
 
         @JavascriptInterface
         fun isBatteryOptimized(): Boolean = !Platform.isIgnoringBatteryOptimizations()
