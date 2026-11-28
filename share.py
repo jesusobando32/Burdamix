@@ -126,7 +126,8 @@ def match(songs, items):
 # --- the card -------------------------------------------------------------------------------------------------------------------
 
 def _font(size, bold=False):
-    for path in (rf"C:\Windows\Fonts\{'segoeuib' if bold else 'segoeui'}.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+    for path in (rf"C:\Windows\Fonts\{'segoeuib' if bold else 'segoeui'}.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                 "/system/fonts/DroidSans-Bold.ttf" if bold else "/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf"):   # the phone's own fonts
         try:
             return ImageFont.truetype(path, size)
         except OSError:
@@ -299,7 +300,7 @@ def render_card(name, by, count, seconds, covers, code):
         for i, (text, size) in enumerate(((reason[0], 44), (reason[1], 44), ("Usa el código de texto o arrastra", 32), ("esta imagen a Burdamix.", 32))):
             font = _font(size, i < 2)
             draw.text((mid - draw.textlength(text, font=font) / 2, PANEL[1] + 230 + i * (58 if i < 2 else 46)), text, font=font, fill=INK)
-    foot, ff = _fit(draw, "Burdamix · Playlists → Importar, o arrastra esta imagen a la app", lambda s: _font(s), CARD_W - 160, (26, 22, 18))
+    foot, ff = _fit(draw, "Burdamix · Playlists > Importar: escanea el QR o arrastra esta imagen", lambda s: _font(s), CARD_W - 160, (26, 22, 18))
     draw.text(((CARD_W - draw.textlength(foot, font=ff)) / 2, 1290), foot, font=ff, fill=(190, 200, 192))
     info = PngInfo()
     info.add_text(TEXT_KEY, code)
@@ -322,10 +323,104 @@ def code_from_png(data):
 
 # --- for other players ---------------------------------------------------------------------------------------------------------------
 
-def m3u8(items):
+def m3u8(items, base_dir=None):
     """An extended M3U playlist (UTF-8). `items`: dicts with path, artist, title, duration (seconds)."""
     lines = ["#EXTM3U"]
     for it in items:
-        label = " - ".join(p for p in (it.get("artist"), it.get("title")) if p) or os.path.splitext(os.path.basename(str(it["path"]).replace("\\", "/")))[0]
-        lines += [f"#EXTINF:{int(it.get('duration') or -1)},{label}", str(it["path"])]
+        raw_path = str(it["path"])
+        label = " - ".join(p for p in (it.get("artist"), it.get("title")) if p) or os.path.splitext(os.path.basename(raw_path.replace("\\", "/")))[0]
+        entry_path = raw_path
+        if base_dir:
+            try:
+                rel = os.path.relpath(raw_path, base_dir)
+                if not rel.startswith(".."):
+                    entry_path = rel.replace("\\", "/")
+            except ValueError:
+                pass
+        lines += [f"#EXTINF:{int(it.get('duration') or -1)},{label}", entry_path]
     return "\n".join(lines) + "\n"
+
+
+def parse_m3u(text):
+    """Parse an .m3u / .m3u8 file content into [{path, artist, title, duration}]."""
+    entries = []
+    cur_meta = None
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip().lstrip("\ufeff")
+        if not line:
+            continue
+        if line.startswith("#EXTINF:"):
+            body = line[8:]
+            dur_str, _, title_part = body.partition(",")
+            try:
+                dur = int(float(dur_str.strip()))
+            except ValueError:
+                dur = -1
+            artist, _, title = title_part.strip().partition(" - ")
+            if not title:
+                artist, title = "", artist
+            cur_meta = {"duration": dur, "artist": artist.strip(), "title": title.strip()}
+            continue
+        if line.startswith("#"):
+            continue
+        fname_stem = os.path.splitext(os.path.basename(line.replace("\\", "/")))[0]
+        meta = cur_meta or {}
+        artist = meta.get("artist") or ""
+        title = meta.get("title") or ""
+        if not title:
+            fa, _, ft = fname_stem.partition(" - ")
+            if ft:
+                artist, title = artist or fa.strip(), ft.strip()
+            else:
+                title = fname_stem
+        entries.append({"path": line, "artist": artist, "title": title, "duration": meta.get("duration", -1)})
+        cur_meta = None
+    return entries
+
+
+def match_m3u(entries, items, base_dir=None):
+    """Match parsed M3U entries against library items by path first, then normalized (artist, title)."""
+    by_norm = {}
+    by_rel = {}
+    by_meta = {}
+    for it in items:
+        p = it.get("path")
+        if p:
+            by_norm[os.path.normcase(os.path.abspath(p))] = it["id"]
+            if base_dir:
+                try:
+                    rel = os.path.relpath(p, base_dir).replace("\\", "/").casefold()
+                    if not rel.startswith(".."):
+                        by_rel.setdefault(rel, it["id"])
+                except ValueError:
+                    pass
+        ident = (normalize(it.get("artist")), normalize(it.get("title")))
+        if ident[0] and ident[1] and (ident not in by_meta or KIND_RANK.get(it.get("kind"), 4) < KIND_RANK.get(by_meta[ident].get("kind"), 4)):
+            by_meta[ident] = it
+
+    ids, missing, seen = [], [], set()
+    for ent in entries:
+        raw_p = str(ent.get("path") or "").strip()
+        tid = None
+        if raw_p:
+            norm_rel = raw_p.replace("\\", "/").lstrip("./").casefold()
+            if norm_rel in by_rel:
+                tid = by_rel[norm_rel]
+            elif os.path.isabs(raw_p):
+                tid = by_norm.get(os.path.normcase(os.path.abspath(raw_p)))
+            elif base_dir:
+                tid = by_norm.get(os.path.normcase(os.path.abspath(os.path.join(base_dir, *raw_p.replace("\\", "/").split("/")))))
+        if not tid:
+            ident = (normalize(ent.get("artist")), normalize(ent.get("title")))
+            if ident[0] and ident[1] and ident in by_meta:
+                tid = by_meta[ident]["id"]
+        if tid:
+            if tid not in seen:
+                seen.add(tid)
+                ids.append(tid)
+        else:
+            a = str(ent.get("artist") or "").strip()
+            t = str(ent.get("title") or "").strip()
+            if t:
+                missing.append([a, t])
+    return ids, missing

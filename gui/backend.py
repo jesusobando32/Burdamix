@@ -25,6 +25,7 @@ import download_manager
 import downloader
 import duplicates
 import integrity
+import lan_connect
 import lan_sync
 import library
 import loudness
@@ -65,6 +66,8 @@ DEFAULT_SETTINGS = {
     "normalize_volume": False,
     "haptics": True,
     "wifi_only": os.environ.get("BURDAMIX_PLATFORM") == "android",
+    "lan_connect": True,
+    "extra_folders": [],
 }
 MAX_WORKERS = 8
 MAX_PLAYER_BYTES = 200_000     # what the player remembers (volume, equalizer, queue): small, so a bad value cannot grow it
@@ -129,7 +132,8 @@ class Api:
         self._trash = trash.move_to_recycle_bin          # what deletes a song; the tests give it a stand-in
         self._trash_dir = None
         cover_cache = os.path.join(os.environ.get("BURDAMIX_CACHE_DIR") or os.path.join(const.data_dir(), "cache"), "covers")
-        self._media = library.MediaServer(self._library, cover_cache_dir=cover_cache)   # started with the first library request
+        self._pl_covers_dir = os.path.join(const.data_dir(), "playlist_covers")
+        self._media = library.MediaServer(self._library, cover_cache_dir=cover_cache, playlist_covers_dir=self._pl_covers_dir)   # started with the first library request
         self._download_manager = download_manager.DownloadManager(os.path.join(const.data_dir(), "downloads_queue.db"))
         self._collections = collections_store.Collections(os.path.join(const.data_dir(), "collections.json"))   # likes and your playlists
         self._smart = smart_playlists.SmartStore(os.path.join(const.data_dir(), "smart.json"))   # your smart playlists (rules, not songs)
@@ -142,11 +146,22 @@ class Api:
         self._sync_server = None
         self._sync_state = {"running": False, "stage": "idle", "done": 0, "total": 0, "result": None, "error": None}
         self._sync_lock = threading.Lock()
+        self._last_failed = None
+        self._connect = lan_connect.ConnectService(
+            os.path.join(const.data_dir(), "connect_peers.json"),
+            self._library,
+            platform=plat,
+        )
         self._allow_mobile_once = False
         self._is_on_wifi = lambda: True
         self._tags = TagJobs(on_renamed=self._collections.renamed, queue_path=os.path.join(const.data_dir(), "tags_queue.json"))
         self._settings = self._load_settings()
         self._apply_settings()
+        if self._settings.get("lan_connect", True) and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                self._connect.start()
+            except OSError:
+                pass
 
     def attach_window(self, window):
         self._window = window
@@ -187,6 +202,16 @@ class Api:
         except (TypeError, ValueError):
             workers = 5
         browser = settings.get("browser") or ""
+        raw_extra = settings.get("extra_folders")
+        extra_clean = []
+        if isinstance(raw_extra, list):
+            seen_extra = set()
+            for d in raw_extra[:20]:
+                if isinstance(d, str) and d.strip():
+                    norm = os.path.normcase(os.path.abspath(d.strip()))
+                    if norm not in seen_extra:
+                        seen_extra.add(norm)
+                        extra_clean.append(os.path.abspath(d.strip()))
         return {
             "downloads_dir": str(settings.get("downloads_dir") or ""),
             "workers": max(1, min(MAX_WORKERS, workers)),
@@ -197,6 +222,8 @@ class Api:
             "normalize_volume": bool(settings.get("normalize_volume", False)),
             "haptics": bool(settings.get("haptics", True)),
             "wifi_only": bool(settings.get("wifi_only", os.environ.get("BURDAMIX_PLATFORM") == "android")),
+            "lan_connect": bool(settings.get("lan_connect", True)),
+            "extra_folders": extra_clean,
         }
 
     def _downloads_dir(self):
@@ -362,8 +389,42 @@ class Api:
         items = self._by_ids(ids)
         if not items:
             return {"ok": False, "error": "Esa playlist no tiene canciones."}
-        text = share.m3u8(items)
-        return self._save_as(f"{sanitize_filename(str(name).strip()) or 'playlist'}.m3u8", text.encode("utf-8"), ("Lista de reproducción (*.m3u8)",))
+        text = share.m3u8(items, base_dir=self._downloads_dir())
+        fname = f"{sanitize_filename(str(name).strip()) or 'playlist'}.m3u8"
+        share_dir = os.environ.get("BURDAMIX_SHARE_DIR")
+        if share_dir:
+            os.makedirs(share_dir, exist_ok=True)
+            target = os.path.join(share_dir, fname)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(text)
+            return {"ok": True, "path": target, "filename": fname}
+        return self._save_as(fname, text.encode("utf-8"), ("Lista de reproducción (*.m3u8)",))
+
+    def playlist_import_m3u(self, text=None, name=None):
+        """Parse an .m3u/.m3u8 playlist and match tracks against the local library."""
+        if text is None:
+            path = self._ask_open(("Lista M3U (*.m3u;*.m3u8)",))
+            if not path:
+                return {"ok": False, "cancelled": True}
+            try:
+                if os.path.getsize(path) > 2_000_000:
+                    return {"ok": False, "error": "El archivo .m3u es demasiado grande."}
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                if not name:
+                    name = os.path.splitext(os.path.basename(path))[0]
+            except OSError:
+                return {"ok": False, "error": "No pude leer ese archivo."}
+        if not isinstance(text, str) or len(text) > 2_000_000:
+            return {"ok": False, "error": "Archivo .m3u no válido."}
+        entries = share.parse_m3u(text)
+        if not entries:
+            return {"ok": False, "error": "Ese archivo .m3u no contiene canciones."}
+        if not self._library.listing():
+            self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+        ids, missing = share.match_m3u(entries, self._library.listing(), base_dir=self._downloads_dir())
+        clean_name = " ".join(str(name or "").split())[:60] or "Playlist importada"
+        return {"ok": True, "name": clean_name, "total": len(entries), "ids": ids, "missing": missing}
 
     def _save_as(self, filename, data, file_types):
         path = self._ask_save(filename, file_types)
@@ -483,7 +544,18 @@ class Api:
         """The ids of the liked songs and the playlists with the ids of their songs (those no longer in the library are left out)."""
         items = self._library.listing()
         by_key = {collections_store.key(t["path"]): t["id"] for t in items}
-        playlists = [{"id": p["id"], "name": p["name"], "ids": [by_key[k] for k in p["paths"] if k in by_key]} for p in self._collections.snapshot()[2]]
+        raw_playlists = self._collections.snapshot()[2]
+        if any(p.get("cover") for p in raw_playlists) and not self._media.port:
+            self._media.start()
+        playlists = [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "ids": [by_key[k] for k in p["paths"] if k in by_key],
+                **({"cover_url": self._media.playlist_cover_url(p["cover"])} if p.get("cover") else {}),
+            }
+            for p in raw_playlists
+        ]
         liked = self._liked_ids(items)
         counts, now = self._stats.counts(), time.time()
         smart = [{**d, "builtin": b, "ids": smart_playlists.evaluate(d, items, liked, counts, now)}
@@ -549,6 +621,79 @@ class Api:
             return {"ok": False, "error": "Esa canción ya no está en la biblioteca."}
         return self._playlist_action(self._collections.playlist_remove, playlist_id, paths[0])
 
+    def playlist_set_cover(self, playlist_id, data_b64=None):
+        """Set a custom 600x600 square JPEG cover for a user playlist."""
+        if not isinstance(playlist_id, str) or not playlist_id:
+            return {"ok": False, "error": "Playlist inválida."}
+        raw = None
+        if data_b64 is None:
+            path = self._ask_open(("Imágenes (*.png;*.jpg;*.jpeg;*.webp)",))
+            if not path:
+                return {"ok": False, "cancelled": True}
+            try:
+                if os.path.getsize(path) > 15_000_000:
+                    return {"ok": False, "error": "Esa imagen es demasiado grande."}
+                with open(path, "rb") as f:
+                    raw = f.read()
+            except OSError:
+                return {"ok": False, "error": "No pude leer esa imagen."}
+        elif isinstance(data_b64, str):
+            if "," in data_b64 and data_b64.startswith("data:image/"):
+                data_b64 = data_b64.split(",", 1)[1]
+            if len(data_b64) > 20_000_000:
+                return {"ok": False, "error": "Esa imagen es demasiado grande."}
+            try:
+                raw = base64.b64decode(data_b64, validate=False)
+            except ValueError:
+                return {"ok": False, "error": "Imagen inválida."}
+        if not raw:
+            return {"ok": False, "error": "Imagen vacía."}
+        try:
+            import io
+            from PIL import Image, ImageOps
+            with Image.open(io.BytesIO(raw)) as im:
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                im = ImageOps.fit(im, (600, 600), method=Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=88, optimize=True)
+                jpeg = buf.getvalue()
+        except Exception:
+            return {"ok": False, "error": "No pude procesar esa imagen."}
+        os.makedirs(self._pl_covers_dir, exist_ok=True)
+        fname = f"{sanitize_filename(playlist_id) or 'pl'}_{int(time.time())}.jpg"
+        try:
+            old_cov = next((p.get("cover") for p in self._collections.snapshot()[2] if p["id"] == playlist_id), "")
+            if old_cov:
+                old_path = os.path.join(self._pl_covers_dir, os.path.basename(old_cov))
+                if os.path.isfile(old_path):
+                    os.remove(old_path)
+        except OSError:
+            pass
+        try:
+            with open(os.path.join(self._pl_covers_dir, fname), "wb") as f:
+                f.write(jpeg)
+            self._collections.playlist_set_cover(playlist_id, fname)
+        except (OSError, collections_store.CollectionsError) as err:
+            return {"ok": False, "error": str(err)}
+        if not self._media.port:
+            self._media.start()
+        return {"ok": True, "cover_url": self._media.playlist_cover_url(fname), "collections": self.collections_get()}
+
+    def playlist_clear_cover(self, playlist_id):
+        """Remove custom playlist cover and restore the auto mosaic."""
+        if not isinstance(playlist_id, str) or not playlist_id:
+            return {"ok": False, "error": "Playlist inválida."}
+        try:
+            old_cov = next((p.get("cover") for p in self._collections.snapshot()[2] if p["id"] == playlist_id), "")
+            if old_cov:
+                old_path = os.path.join(self._pl_covers_dir, os.path.basename(old_cov))
+                if os.path.isfile(old_path):
+                    os.remove(old_path)
+            self._collections.playlist_set_cover(playlist_id, "")
+        except (OSError, collections_store.CollectionsError) as err:
+            return {"ok": False, "error": str(err)}
+        return {"ok": True, "collections": self.collections_get()}
+
     def library_paths(self, ids):
         """The files behind some songs of the library, to hand them to "Completar etiquetas". The page only knows ids
         (never paths), and only the songs the last scan listed can be asked for."""
@@ -558,14 +703,58 @@ class Api:
         return [p for p in paths if p]
 
     def _extra_music_dirs(self):
+        out = []
+        seen = set()
         raw = os.environ.get("BURDAMIX_EXTRA_MUSIC_DIRS")
-        if not raw:
-            return ()
-        try:
-            dirs = json.loads(raw)
-            return tuple(d for d in dirs if isinstance(d, str) and os.path.isdir(d))
-        except ValueError:
-            return ()
+        candidates = []
+        if raw:
+            try:
+                dirs = json.loads(raw)
+                if isinstance(dirs, list):
+                    candidates.extend(dirs)
+            except ValueError:
+                pass
+        candidates.extend(self._settings.get("extra_folders") or [])
+        for d in candidates:
+            if isinstance(d, str) and os.path.isdir(d):
+                norm = os.path.normcase(os.path.abspath(d))
+                if norm not in seen:
+                    seen.add(norm)
+                    out.append(os.path.abspath(d))
+        return tuple(out)
+
+    def extra_folders_list(self):
+        return {"ok": True, "folders": list(self._settings.get("extra_folders") or [])}
+
+    def extra_folder_add(self, path=None):
+        if path is None:
+            if self._window is None:
+                return {"ok": False, "error": "Selecciona una carpeta."}
+            import webview
+            kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or webview.FOLDER_DIALOG
+            chosen = self._window.create_file_dialog(kind, directory=self._downloads_dir())
+            path = chosen[0] if isinstance(chosen, (list, tuple)) and chosen else chosen
+            if not path:
+                return {"ok": False, "cancelled": True}
+        if not isinstance(path, str) or not os.path.isdir(path):
+            return {"ok": False, "error": "Esa carpeta no existe o no es accesible."}
+        abs_p = os.path.abspath(path)
+        if os.path.normcase(abs_p) == os.path.normcase(os.path.abspath(self._downloads_dir())):
+            return {"ok": False, "error": "Esa ya es tu carpeta principal de descargas."}
+        folders = list(self._settings.get("extra_folders") or [])
+        if any(os.path.normcase(os.path.abspath(f)) == os.path.normcase(abs_p) for f in folders):
+            return {"ok": True, "folders": folders, "already": True}
+        folders.append(abs_p)
+        self.save_settings({"extra_folders": folders})
+        return {"ok": True, "folders": list(self._settings.get("extra_folders") or [])}
+
+    def extra_folder_remove(self, path):
+        if not isinstance(path, str) or not path:
+            return {"ok": False, "error": "Carpeta no válida."}
+        norm = os.path.normcase(os.path.abspath(path))
+        folders = [f for f in (self._settings.get("extra_folders") or []) if os.path.normcase(os.path.abspath(f)) != norm]
+        self.save_settings({"extra_folders": folders})
+        return {"ok": True, "folders": list(self._settings.get("extra_folders") or [])}
 
     def _serialize_track(self, track):
         item = {k: v for k, v in track.items() if k != "path"}
@@ -703,6 +892,69 @@ class Api:
         if last is not None and last < 1:
             return {"error": "Escribe un número mayor que 0."}
         return self._preview("liked", None, last)
+
+    def preview_text_batch(self, raw_text):
+        """Parse multi-line song list (`Artist - Title` or query lines) and build a batch preview."""
+        if self._busy:
+            return {"error": "Hay una descarga en curso. Espera a que termine o cancélala."}
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            return {"error": "Pega al menos una canción por línea."}
+        queries = []
+        seen_q = set()
+        for line in raw_text.splitlines():
+            clean = re.sub(r"^\s*(?:\d+[\.\)\-]\s*|[-*•]+\s*)", "", line).strip()
+            if not clean:
+                continue
+            key = clean.casefold()
+            if key in seen_q:
+                continue
+            seen_q.add(key)
+            queries.append(clean)
+            if len(queries) >= 100:
+                break
+        if not queries:
+            return {"error": "No detecté canciones válidas en esa lista."}
+        self._apply_settings()
+        found_songs = []
+        problems = []
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(search_songs, q, 1) for q in queries]
+            for q, fut in zip(queries, futs):
+                try:
+                    songs, probs = fut.result()
+                    if songs:
+                        found_songs.append(TextTrack(songs[0], asked=q))
+                    elif probs:
+                        problems.append(f"{q}: {probs[0]}")
+                except Exception:
+                    problems.append(q)
+        if not found_songs:
+            return {"error": "No encontré coincidencias para esa lista."}
+
+        helper = self._make_downloader(spotify=None, youtube=None)
+        output_path = os.path.join(self._downloads_dir(), "tracks") + os.sep
+        plan, repeated, _renamed = plan_filenames(found_songs, self._settings["name_style"])
+        items = []
+        preselect = []
+        for _index, track, name in plan:
+            meta = track.get_metadata()
+            already = helper.already_downloaded(track, name, output_path)
+            if not already:
+                preselect.append(track.resource_id)
+            items.append({
+                "key": track.resource_id, "title": track.get_title(), "artists": track.get_artist(),
+                "album": meta["album"], "seconds": round(meta["duration_ms"] / 1000), "cover": meta["image_url"],
+                "preview_url": getattr(track.song_info, "preview_url", "") or "",
+                "saved": "", "already": already,
+            })
+        tracks = {t.resource_id: t for _i, t, _n in plan}
+        self._show_covers(items, tracks)
+        view = self._new_view(spotify=None, tracks=tracks, output_path=output_path, kind="batch",
+                              infos={k: t.song_info for k, t in tracks.items()})
+        first = items[0] if items else None
+        return {"kind": "batch", "title": f"Lista de texto ({len(items)})", "cover": first["cover"] if first else None,
+                "items": items, "total": len(items), "folder": output_path, "interludes": [],
+                "repeated": repeated, "limited": len(queries) >= 100, "preselect": preselect, "view": view, "cards": []}
 
     def _preview_text(self, text):
         """The songs a name may mean, best first and only the first one marked, with their official data. Needs no account."""
@@ -1045,6 +1297,19 @@ class Api:
                                           "artists": track.get_artist(), "reason": friendly_reason(error),
                                           "category": reason_category(error)})
             failed_ids = {t.resource_id for t, _ in skipped}
+            failed_tracks = [t for t, _ in skipped]
+            if failed_tracks:
+                self._last_failed = {
+                    "spotify": pending.get("spotify"),
+                    "output_path": pending["output_path"],
+                    "kind": pending.get("kind"),
+                    "group_name": pending.get("group_name"),
+                    "source_url": pending.get("source_url"),
+                    "title": pending.get("title", ""),
+                    "tracks": {t.resource_id: t for t in failed_tracks},
+                }
+            else:
+                self._last_failed = None
             for track in chosen:
                 if track.resource_id not in failed_ids and not d.cancelled.is_set():
                     tid = self._download_manager.task_id_for(track.resource_id, pending["output_path"])
@@ -1131,9 +1396,66 @@ class Api:
         count = self._download_manager.retry_failed()
         return {"ok": True, "requeued": count, **self._download_manager.status_summary()}
 
+    def download_retry_failed_batch(self):
+        """Immediately re-download only the failed tracks from the last batch into the same folder."""
+        if self._busy:
+            return {"ok": False, "error": "Ya hay una descarga en curso."}
+        lf = self._last_failed
+        if not lf or not lf.get("tracks"):
+            return {"ok": False, "error": "No hay descargas fallidas pendientes para reintentar."}
+        chosen = list(lf["tracks"].values())
+        pending = {
+            "spotify": lf.get("spotify"),
+            "output_path": lf["output_path"],
+            "kind": lf.get("kind"),
+            "group_name": lf.get("group_name"),
+            "source_url": lf.get("source_url"),
+            "title": lf.get("title", ""),
+            "tracks": lf["tracks"],
+        }
+        self._busy = True
+        with self._lock:
+            self._events = []
+        threading.Thread(target=self._run_download, args=(pending, chosen), daemon=True).start()
+        return {"ok": True, "count": len(chosen)}
+
+    def download_reorder(self, keys, view=None):
+        """Reorder pending track keys in the active preview or download queue."""
+        if not isinstance(keys, list):
+            return {"ok": False}
+        pending = self._views.get(view) if view else self._pending
+        if pending and isinstance(pending.get("tracks"), dict):
+            ordered = {}
+            for k in keys:
+                if k in pending["tracks"]:
+                    ordered[k] = pending["tracks"][k]
+            for k, v in pending["tracks"].items():
+                if k not in ordered:
+                    ordered[k] = v
+            pending["tracks"] = ordered
+            task_ids = [self._download_manager.task_id_for(k, pending["output_path"]) for k in keys]
+            self._download_manager.reorder_pending(task_ids)
+        return {"ok": True}
+
     def download_clear_done(self):
         cleared = self._download_manager.clear_finished()
         return {"ok": True, "cleared": cleared, **self._download_manager.status_summary()}
+
+    def tags_incomplete_library(self, limit=100):
+        """Return disk paths of library tracks missing cover or complete ID3 tags for 1-click Batch Auto-Tag."""
+        if not self._library.listing():
+            self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+        cap = max(1, min(300, int(limit or 100)))
+        out = []
+        for t in self._library.listing():
+            if t.get("complete") and t.get("cover"):
+                continue
+            p = t.get("path") or self._library.path_of(t.get("id"))
+            if p and os.path.isfile(p):
+                out.append(p)
+                if len(out) >= cap:
+                    break
+        return out
 
     # --- completing tags and covers of audio files ---------------------------------------------------------------
 
@@ -1402,6 +1724,7 @@ class Api:
             self._lyrics,
             self._settings,
             self._downloads_dir(),
+            playlist_covers_dir=self._pl_covers_dir,
         )
         stamp = time.strftime("%Y%m%d-%H%M")
         return {
@@ -1468,6 +1791,7 @@ class Api:
                 self._lyrics,
                 downloads_dir=self._downloads_dir(),
                 apply_settings_fn=self.save_settings,
+                playlist_covers_dir=self._pl_covers_dir,
             )
             return summary
         except ValueError as error:
@@ -1694,6 +2018,7 @@ class Api:
                 self._downloads_dir,
                 apply_settings_fn=self.save_settings,
                 on_tracks_changed=lambda: self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs()),
+                playlist_covers_dir=self._pl_covers_dir,
             )
         return self._sync_server.start()
 
@@ -1730,6 +2055,7 @@ class Api:
                     self._downloads_dir(),
                     apply_settings_fn=self.save_settings,
                     progress_cb=lambda p: self._sync_state.update(p),
+                    playlist_covers_dir=self._pl_covers_dir,
                 )
                 self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
                 self._sync_state.update({"running": False, "stage": "done", "result": res, "error": None})
@@ -1747,3 +2073,72 @@ class Api:
 
     def app_dismiss_update(self, tag):
         return self._update_checker.dismiss(tag)
+
+    # --- LAN Connect (Spotify Connect-style remote playback + pairing) ---------------------------------------
+
+    def connect_status(self):
+        return {**self._connect.status(), "enabled": bool(self._settings.get("lan_connect", True))}
+
+    def connect_set_enabled(self, enabled):
+        flag = bool(enabled)
+        self.save_settings({"lan_connect": flag})
+        if flag:
+            try:
+                self._connect.start()
+            except OSError as err:
+                return {"ok": False, "error": str(err)}
+        else:
+            self._connect.stop()
+        return self.connect_status()
+
+    def connect_set_active(self, active):
+        if active and self._settings.get("lan_connect", True):
+            try:
+                self._connect.start()
+            except OSError:
+                pass
+        elif not active:
+            self._connect.stop()
+        return {"ok": True}
+
+    def connect_begin_pair(self):
+        try:
+            return self._connect.begin_pairing()
+        except OSError as err:
+            return {"ok": False, "error": str(err)}
+
+    def connect_pair(self, url_or_qr, pin=""):
+        try:
+            return lan_connect.pair_with_peer(self._connect, url_or_qr, pin)
+        except Exception as err:
+            return {"ok": False, "error": str(err) or "No pude emparejar con ese dispositivo."}
+
+    def connect_forget(self, peer_id):
+        return self._connect.forget_peer(str(peer_id or ""))
+
+    def connect_report_state(self, state):
+        self._connect.report_local_state(state)
+        return {"ok": True}
+
+    def connect_poll_commands(self):
+        return self._connect.poll_commands()
+
+    def connect_handoff(self, peer_id, snapshot):
+        try:
+            res = lan_connect.send_handoff(self._connect, str(peer_id or ""), snapshot if isinstance(snapshot, dict) else {})
+            return {"ok": True, **res}
+        except Exception as err:
+            return {"ok": False, "error": str(err) or "No pude transferir la reproducción."}
+
+    def connect_command(self, peer_id, action, payload=None):
+        try:
+            res = lan_connect.send_command(self._connect, str(peer_id or ""), str(action or ""), payload if isinstance(payload, dict) else {})
+            return {"ok": True, **res}
+        except Exception as err:
+            return {"ok": False, "error": str(err) or "El dispositivo no respondió."}
+
+    def connect_remote_state(self, peer_id):
+        try:
+            return lan_connect.fetch_remote_state(self._connect, str(peer_id or ""))
+        except Exception as err:
+            return {"ok": False, "error": str(err) or "Sin conexión con el dispositivo."}

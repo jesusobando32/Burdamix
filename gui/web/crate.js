@@ -3,7 +3,7 @@
    song. A collection is only a way of looking at the same files: nothing is moved or copied.
    Uses player.js (P, trackOf, playList, renderSongList, ...) and the helpers of app.js ($, $$, esc, fmt, plural, call, toast, placeInd). */
 
-const L = { tab: "albums", open: null, groups: { albums: [], playlists: [] }, byKey: new Map(), focus: "", moved: false,
+const L = { tab: "albums", open: null, folder: "", groups: { albums: [], playlists: [] }, byKey: new Map(), focus: "", moved: false,
   liked: new Set(), mine: [], smart: [], sources: {} };   // smart: rule-based playlists; sources: auto-saved Spotify URLs
 const TABS = [["albums", "Álbumes"], ["playlists", "Playlists"], ["likes", "Me gusta"], ["songs", "Canciones"]];
 const CRATE_TABS = ["albums", "playlists"];
@@ -41,7 +41,7 @@ function buildGroups() {
     const bucket = t.kind === "album" ? albums : t.kind === "playlist" ? lists : null;
     if (bucket && t.group) (bucket.get(t.group) || bucket.set(t.group, []).get(t.group)).push(t);
   }
-  const mine = L.mine.map(p => makeGroup("playlist", p.name, p.ids.map(id => P.byId.get(id)).filter(Boolean), "keep", { mine: true, pid: p.id }));
+  const mine = L.mine.map(p => makeGroup("playlist", p.name, p.ids.map(id => P.byId.get(id)).filter(Boolean), "keep", { mine: true, pid: p.id, customCover: p.cover_url || "" }));
   const smart = L.smart.map(s => makeGroup("playlist", s.name, s.ids.map(id => P.byId.get(id)).filter(Boolean), "keep", { smart: true, sid: s.id, builtin: s.builtin, def: s }));
   L.groups = {
     albums: [...albums].map(([name, tracks]) => makeGroup("album", name, tracks)).sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title)),
@@ -89,8 +89,11 @@ function mosaicArt(group) {
   return `<span class="mosaic">${[0, 1, 2, 3].map(tile).join("")}</span>`;
 }
 
-const groupArt = g => g.kind === "playlist" ? mosaicArt(g) : sleeveArt(g.cover);
-const labelStyle = g => g.cover && g.cover.cover_url ? ` style="--cover:url('${esc(g.cover.cover_url)}')"` : "";
+const groupArt = g => g.customCover ? `<img src="${esc(g.customCover)}" alt="" loading="lazy" decoding="async">` : g.kind === "playlist" ? mosaicArt(g) : sleeveArt(g.cover);
+const labelStyle = g => {
+  const c = g.customCover || (g.cover && g.cover.cover_url);
+  return c ? ` style="--cover:url('${esc(c)}')"` : "";
+};
 const groupSub = g => g.kind === "album" ? `${g.artist} · ${plural(g.count, "canción", "canciones")}` : plural(g.count, "canción", "canciones");
 
 /* ---------- tabs ---------- */
@@ -319,7 +322,7 @@ function renderDetail() {
         ${g.smart ? `<p class="muted small smart-rules">${esc(describeSmart(g.def))}${g.builtin ? " Viene con Burdamix." : ""}</p>` : ""}
         <div class="btn-row"><button class="btn primary" id="detail-play" type="button"${g.count ? "" : " disabled"}>Reproducir</button><button class="btn" id="detail-shuffle" type="button"${g.count ? "" : " disabled"}>Aleatorio</button><button class="btn" id="detail-share" type="button"${g.count ? "" : " disabled"}>Compartir</button>
           ${hasSource ? '<button class="btn" id="detail-update" type="button">Actualizar</button>' : ""}
-          ${g.mine ? '<button class="btn" id="detail-rename" type="button">Cambiar el nombre</button><button class="btn danger" id="detail-delete" type="button">Eliminar playlist</button>' : g.smart && !g.builtin ? '<button class="btn" id="detail-edit" type="button">Editar reglas</button><button class="btn danger" id="detail-delete" type="button">Eliminar playlist</button>' : ""}</div>
+          ${g.mine ? `<button class="btn" id="detail-cover" type="button">Portada…</button>${g.customCover ? '<button class="btn" id="detail-cover-reset" type="button">Quitar portada</button>' : ""}<button class="btn" id="detail-m3u" type="button" ${g.count ? "" : "disabled"}>Exportar .m3u8</button><button class="btn" id="detail-rename" type="button">Cambiar el nombre</button><button class="btn danger" id="detail-delete" type="button">Eliminar playlist</button>` : g.smart && !g.builtin ? '<button class="btn" id="detail-edit" type="button">Editar reglas</button><button class="btn danger" id="detail-delete" type="button">Eliminar playlist</button>' : ""}</div>
       </div>
     </div>`;
   $("#detail-back").onclick = closeGroup;
@@ -327,7 +330,50 @@ function renderDetail() {
   $("#detail-share").onclick = () => openShare(g);
   $("#detail-shuffle").onclick = () => { P.shuffle = true; playList(g.ids, g.ids[Math.floor(Math.random() * g.ids.length)]); render(); };
   if (hasSource) $("#detail-update").onclick = () => checkPlaylistUpdates(g.name || g.title);
-  if (g.mine) { $("#detail-rename").onclick = () => renamePlaylist(g); $("#detail-delete").onclick = () => deletePlaylist(g); }
+  if (g.mine) {
+    $("#detail-rename").onclick = () => renamePlaylist(g);
+    $("#detail-delete").onclick = () => deletePlaylist(g);
+    $("#detail-m3u").onclick = async () => {
+      const r = await call("playlist_export_m3u", g.ids, g.title);
+      if (r && r.ok && r.path && window.BurdamixAndroid && typeof window.BurdamixAndroid.shareFile === "function") {
+        window.BurdamixAndroid.shareFile(r.path, "audio/x-mpegurl", g.title || "Playlist");
+        return;
+      }
+      if (r && r.ok) toast("Lista .m3u8 guardada.");
+      else if (r && !r.cancelled) toast((r && r.error) || "No pude guardar la lista.", true);
+    };
+    $("#detail-cover").onclick = async () => {
+      if (document.documentElement.classList.contains("android") || location.search.includes("demo")) {
+        const inp = document.getElementById("pl-cover-file");
+        if (!inp) return;
+        inp.value = "";
+        inp.onchange = () => {
+          const f = inp.files && inp.files[0];
+          if (!f) return;
+          const rd = new FileReader();
+          rd.onload = async () => {
+            const res = await call("playlist_set_cover", g.pid, String(rd.result || ""));
+            if (!res || !res.ok) return toast((res && res.error) || "No pude cambiar la portada.", true);
+            await refreshCollections();
+            toast("Portada de la playlist actualizada.");
+          };
+          rd.readAsDataURL(f);
+        };
+        inp.click();
+        return;
+      }
+      const res = await call("playlist_set_cover", g.pid, null);
+      if (res && res.cancelled) return;
+      if (!res || !res.ok) return toast((res && res.error) || "No pude cambiar la portada.", true);
+      await refreshCollections();
+      toast("Portada de la playlist actualizada.");
+    };
+    const rst = $("#detail-cover-reset");
+    if (rst) rst.onclick = async () => {
+      const res = await call("playlist_clear_cover", g.pid);
+      if (res && res.ok) { await refreshCollections(); toast("Portada automática restaurada."); }
+    };
+  }
   if (g.smart && !g.builtin) { $("#detail-edit").onclick = () => openSmartEditor(g.def); $("#detail-delete").onclick = () => deleteSmart(g); }
 }
 

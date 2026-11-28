@@ -46,7 +46,7 @@ def _tracks_by_path(items: list[dict]) -> dict[str, dict]:
     return {os.path.normcase(os.path.abspath(t["path"])): t for t in items if t.get("path")}
 
 
-def export_profile(library, collections, smart_store, stats, lyrics, settings: dict, downloads_dir: str = "") -> dict:
+def export_profile(library, collections, smart_store, stats, lyrics, settings: dict, downloads_dir: str = "", playlist_covers_dir: str = "") -> dict:
     """Export all user profile state into a portable JSON-serializable dictionary."""
     items = library.listing() if library else []
     by_path = _tracks_by_path(items)
@@ -54,23 +54,35 @@ def export_profile(library, collections, smart_store, stats, lyrics, settings: d
     def fp(path_key: str) -> dict:
         return track_fingerprint(path_key, by_path.get(os.path.normcase(os.path.abspath(path_key))), downloads_dir)
 
+    covers_b64 = {}
+    import base64
     with collections._lock:
         likes = [fp(p) for p in sorted(collections.liked)]
         unliked = [fp(p) for p in sorted(collections.unliked)]
-        playlists = [
-            {
+        playlists = []
+        for pl in collections.playlists:
+            row = {
                 "name": pl["name"],
                 "tracks": [fp(p) for p in pl.get("paths", [])],
             }
-            for pl in collections.playlists
-        ]
+            cov = pl.get("cover")
+            if isinstance(cov, str) and cov and playlist_covers_dir:
+                cpath = os.path.join(playlist_covers_dir, os.path.basename(cov))
+                try:
+                    if os.path.isfile(cpath) and os.path.getsize(cpath) <= 524_288:
+                        with open(cpath, "rb") as cf:
+                            covers_b64[pl["name"].casefold()] = base64.b64encode(cf.read()).decode("ascii")
+                            row["has_cover"] = True
+                except OSError:
+                    pass
+            playlists.append(row)
 
     safe_settings = {k: settings[k] for k in PORTABLE_SETTINGS if k in settings}
     raw_lyrics = lyrics._load() if lyrics else {}
     events = [list(e) for e in stats._events()] if stats else []
     smart = smart_store.all() if smart_store else []
 
-    return {
+    out = {
         "schema": SCHEMA_VERSION,
         "app": "Burdamix",
         "exported_at": int(time.time()),
@@ -82,6 +94,9 @@ def export_profile(library, collections, smart_store, stats, lyrics, settings: d
         "stats_events": events,
         "lyrics": raw_lyrics if isinstance(raw_lyrics, dict) else {},
     }
+    if covers_b64:
+        out["playlist_covers"] = covers_b64
+    return out
 
 
 def _build_matchers(items: list[dict], downloads_dir: str = ""):
@@ -134,6 +149,7 @@ def import_profile(
     lyrics,
     downloads_dir: str = "",
     apply_settings_fn=None,
+    playlist_covers_dir: str = "",
 ) -> dict:
     """Merge an exported Burdamix profile into the current installation without overwriting user data."""
     if not isinstance(payload, dict) or payload.get("schema") != SCHEMA_VERSION:
@@ -182,11 +198,27 @@ def import_profile(
             playlists_merged += 1
         else:
             try:
-                new_id = collections.playlist_create(name, matched_paths)
-                existing_pl[name.casefold()] = new_id
+                pl_id = collections.playlist_create(name, matched_paths)
+                existing_pl[name.casefold()] = pl_id
                 playlists_merged += 1
             except Exception:
                 continue
+        covers_map = payload.get("playlist_covers") if isinstance(payload.get("playlist_covers"), dict) else {}
+        cov_b64 = covers_map.get(name.casefold())
+        if pl_id and isinstance(cov_b64, str) and cov_b64 and playlist_covers_dir and hasattr(collections, "playlist_set_cover"):
+            existing_cover = next((p.get("cover") for p in collections.playlists if p["id"] == pl_id), "")
+            if not existing_cover:
+                try:
+                    import base64
+                    raw_cov = base64.b64decode(cov_b64, validate=False)
+                    if 0 < len(raw_cov) <= 524_288:
+                        os.makedirs(playlist_covers_dir, exist_ok=True)
+                        fname = f"{pl_id}.jpg"
+                        with open(os.path.join(playlist_covers_dir, fname), "wb") as cf:
+                            cf.write(raw_cov)
+                        collections.playlist_set_cover(pl_id, fname)
+                except Exception:
+                    pass
 
     if smart_store is not None:
         existing_smart = {d["name"].casefold() for d in smart_store.all()}

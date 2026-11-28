@@ -1,0 +1,74 @@
+# Builds the Windows bundle (Burdamix.exe + Burdamix-portable.zip + Burdamix-Setup.exe) on GitHub's cloud.
+name: Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies and run desktop tests
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pyinstaller
+          python -m pytest -q --tb=short
+
+      - name: Build Burdamix.exe and portable ZIP
+        run: |
+          python -m PyInstaller Burdamix.spec --noconfirm --distpath build_out\dist --workpath build_out\work
+          type nul > build_out\dist\Burdamix\portable.txt
+          tar.exe -a -c -f build_out\Burdamix-portable.zip -C build_out\dist Burdamix
+
+      - name: Build Inno Setup installer
+        shell: cmd
+        run: |
+          set "ISCC="
+          for %%P in ("%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" "%ProgramFiles%\Inno Setup 6\ISCC.exe") do (
+            if exist %%P set "ISCC=%%~P"
+          )
+          if not defined ISCC (
+            choco install innosetup -y
+            set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+          )
+          set "VER=${{ github.ref_name }}"
+          if "%VER:~0,1%"=="v" set "VER=%VER:~1%"
+          if "%VER%"=="" set "VER=0.7.0"
+          "%ISCC%" /DAppVersion="%VER%" installer.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burdamix-windows
+          path: |
+            build_out/Burdamix-Setup.exe
+            build_out/Burdamix-portable.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: burdamix-windows
+          path: dist
+      - name: Publish Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/Burdamix-Setup.exe dist/Burdamix-portable.zip --repo "${{ github.repository }}" --title "Burdamix Windows ${{ github.ref_name }}" --notes "Instalador y versión portable de Burdamix para Windows."

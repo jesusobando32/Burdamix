@@ -12,7 +12,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const folderLabel = path => matchMedia("(max-width: 760px)").matches ? String(path || "").split(/[\\/]+/).filter(Boolean).slice(-2).join(" / ") : path;
 
 let api = null;
-const S = { view: "home", state: {}, cur: null, running: false, poll: null, rows: {}, favCount: 200, stack: [], wifiWait: false };
+const S = { view: "home", state: {}, cur: null, running: false, poll: null, rows: {}, favCount: 200, stack: [], wifiWait: false, queuePaused: false };
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
 let previewAudio = null, previewBtnActive = null;
 
@@ -217,7 +217,7 @@ function handlePreview(view, r) {
 }
 
 /* ---------- the list ---------- */
-const KIND = { song: "Canción", album: "Álbum", playlist: "Playlist", liked: "Mis favoritos", search: "Resultados", artist: "Artista" };
+const KIND = { song: "Canción", album: "Álbum", playlist: "Playlist", liked: "Mis favoritos", search: "Resultados", artist: "Artista", batch: "Lista de texto" };
 const KIND_LABEL = { album: "Álbum", ep: "EP", single: "Sencillo", other: "Disco", compilation: "Recopilatorio", live: "En vivo" };
 const STAGE_AT = { queued: 0, searching: 1, downloading: 2, converting: 3 };
 const STATE_TEXT = { queued: "En cola", searching: "Buscando…", downloading: "Descargando…", converting: "Convirtiendo…" };
@@ -293,10 +293,12 @@ function renderResults() {
       <div class="t"><b title="${esc(item.title)}">${item.number ? `<span class="tno">${item.number}</span>` : ""}${esc(item.title)}</b><span>${esc(item.artists)}${item.saved ? " · guardada " + esc(item.saved) : ""}</span><span class="why hidden"></span>
         <div class="stages hidden" aria-hidden="true"><i></i><i></i><i></i></div></div>
       ${item.preview_url ? '<button type="button" class="preview-btn" aria-label="Escuchar muestra 30 s" title="Pre-escucha de 30 s"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></button>' : ""}
+      <span class="row-order-btns"><button type="button" data-ord="up" aria-label="Subir" title="Subir en la cola">↑</button><button type="button" data-ord="dn" aria-label="Bajar" title="Bajar en la cola">↓</button></span>
       <div class="dur">${fmt(item.seconds)}</div><div class="state"></div>`;
     $("input", row).onchange = ev => { ev.target.checked ? c.selected.add(item.key) : c.selected.delete(item.key); paintBar(); paintRow(item.key); };
     const prevBtn = $(".preview-btn", row);
     if (prevBtn) prevBtn.onclick = ev => { ev.stopPropagation(); togglePreview(item.preview_url, prevBtn); };
+    $$("[data-ord]", row).forEach(ob => ob.onclick = ev => { ev.stopPropagation(); movePendingItem(item.key, ob.dataset.ord === "up" ? -1 : 1); });
     S.rows[item.key] = row;
     list.append(row);
     paintRow(item.key);
@@ -449,13 +451,21 @@ function paintBar() {
   } else if (c.phase === "running") {
     const k = counts(), done = k.ok + k.bad, total = Object.keys(c.status).length;
     bar.innerHTML = `<div class="grow"><span id="bar-text"><b>Descargando</b> · ${done} de ${total}${k.bad ? ` · ${k.bad} con problemas` : ""}</span>
-      <div class="muted small" id="bar-sub">${esc(S.wifiWait ? "Pausado: esperando conexión Wi‑Fi…" : queueSummary(c))}</div>
+      <div class="muted small" id="bar-sub">${esc(S.wifiWait ? "Pausado: esperando conexión Wi‑Fi…" : S.queuePaused ? "Cola en pausa por el usuario." : queueSummary(c))}</div>
       <div class="progress" role="progressbar" aria-label="Progreso de la descarga"><i style="width:${total ? Math.round(done / total * 100) : 0}%"></i></div></div>
       ${S.wifiWait ? '<button class="btn" id="go-mobile-once" type="button">Continuar con datos esta vez</button>' : ""}
+      <button class="btn" id="dl-pause" type="button">${S.queuePaused ? "Reanudar" : "Pausar"}</button>
       <button class="btn danger" id="cancel">Cancelar</button>`;
     $("#cancel").onclick = async () => { await call("cancel_download"); toast("Cancelando: terminan las que ya empezaron."); };
+    $("#dl-pause").onclick = async () => {
+      const nextPause = !S.queuePaused;
+      await call(nextPause ? "download_pause" : "download_resume");
+      S.queuePaused = nextPause;
+      bar.dataset.phase = "";
+      paintBar();
+    };
     const mob = $("#go-mobile-once");
-    if (mob) mob.onclick = async () => { S.wifiWait = false; await call("download_allow_mobile_once"); paintBar(); toast("Continuando con datos móviles en esta descarga."); };
+    if (mob) mob.onclick = async () => { S.wifiWait = false; await call("download_allow_mobile_once"); bar.dataset.phase = ""; paintBar(); toast("Continuando con datos móviles en esta descarga."); };
   } else {
     const k = counts();
     bar.innerHTML = `<div class="grow"><b>${plural(k.ok, "canción descargada", "canciones descargadas")}</b>${k.bad ? ` · ${k.bad} con problemas` : ""}</div>
@@ -506,10 +516,48 @@ function paintSummary() {
   if (again) again.onclick = retryFailed;
 }
 
+async function movePendingItem(key, delta) {
+  const c = S.cur;
+  if (!c || c.phase !== "idle") return;
+  const idx = c.data.items.findIndex(i => i.key === key);
+  const dst = idx + delta;
+  if (idx < 0 || dst < 0 || dst >= c.data.items.length) return;
+  const [it] = c.data.items.splice(idx, 1);
+  c.data.items.splice(dst, 0, it);
+  await call("download_reorder", c.data.items.map(i => i.key), c.data.view);
+  renderResults();
+}
+
+function openBatchDialog() {
+  const dlg = $("#batch-dialog");
+  if (!dlg) return;
+  dlg.innerHTML = `<div class="dialog-card tools-modal-card">
+    <h3>Descargar lista de texto</h3>
+    <p class="muted small">Pega varias canciones, una por línea (ej. <code>Feid - Normal</code>). Hasta 100 líneas.</p>
+    <textarea id="batch-input" rows="8" style="width:100%" spellcheck="false" placeholder="Feid - Normal&#10;Mora - Tuyo&#10;The Weeknd - Blinding Lights"></textarea>
+    <div class="btn-row"><button class="btn" id="batch-cancel" type="button">Cancelar</button><button class="btn primary" id="batch-go" type="button">Buscar todas</button></div>
+  </div>`;
+  dlg.classList.remove("hidden");
+  $("#batch-cancel").onclick = () => dlg.classList.add("hidden");
+  dlg.onclick = ev => { if (ev.target === dlg) dlg.classList.add("hidden"); };
+  $("#batch-go").onclick = async () => {
+    const raw = $("#batch-input").value;
+    if (!raw.trim()) return;
+    dlg.classList.add("hidden");
+    setHero("home", true);
+    clearOther("home");
+    showLoading("home", "Buscando todas las canciones de la lista…");
+    const r = await call("preview_text_batch", raw);
+    handlePreview("home", r);
+  };
+  $("#batch-input").focus();
+}
+
 /* ---------- downloading ---------- */
 async function startDownload(retry = false) {
   stopPreview();
   S.wifiWait = false;
+  S.queuePaused = false;
   const c = S.cur;
   if (!c || !c.selected.size) return false;
   const keys = [...c.selected];
@@ -560,7 +608,13 @@ function onEvent(e) {
   if (!c) return;
   if (e.kind === "wifi_wait") {
     S.wifiWait = !!e.waiting;
-    barPhase = "";
+    $("#bar").dataset.phase = "";
+    paintBar();
+    return;
+  }
+  if (e.kind === "queue_pause") {
+    S.queuePaused = !!e.paused;
+    $("#bar").dataset.phase = "";
     paintBar();
     return;
   }
@@ -568,6 +622,7 @@ function onEvent(e) {
     clearInterval(S.poll); S.poll = null;
     S.running = false;
     S.wifiWait = false;
+    S.queuePaused = false;
     c.phase = "finished";
     c.summary = e;
     c.data.items.forEach(i => paintRow(i.key));
@@ -688,7 +743,59 @@ async function loadSettings() {
   refreshTrash();
   refreshStorageStatus();
   refreshBatteryCard();
+  refreshExtraFolders();
+  refreshConnectCard();
 }
+
+async function refreshExtraFolders() {
+  const list = $("#extra-folders-list");
+  if (!list) return;
+  const r = await call("extra_folders_list");
+  const folders = (r && r.folders) || [];
+  if (!folders.length) {
+    list.innerHTML = '<p class="muted small">Sin carpetas externas. Usa «Agregar carpeta» si tienes música guardada fuera de Burdamix.</p>';
+    return;
+  }
+  list.innerHTML = folders.map(f => `<div class="extra-folder-row"><span title="${esc(f)}">${esc(folderLabel(f))}</span>
+    <button class="btn small-btn danger" type="button" data-rm-folder="${esc(f)}">Quitar</button></div>`).join("");
+  $$("[data-rm-folder]", list).forEach(btn => btn.onclick = async () => {
+    const res = await call("extra_folder_remove", btn.dataset.rmFolder);
+    if (res && res.ok) {
+      toast("Carpeta quitada de Burdamix (sus archivos siguen en disco).");
+      refreshExtraFolders();
+      if (typeof Player !== "undefined") Player.refresh();
+    }
+  });
+}
+
+async function refreshConnectCard() {
+  const box = $("#connect-trusted-list"), sw = $("#set-lan-connect");
+  if (!box) return;
+  const st = await call("connect_status");
+  if (!st || st.error) return;
+  if (sw) sw.checked = st.enabled !== false;
+  const trusted = st.trusted || [];
+  if (!trusted.length) {
+    box.innerHTML = '<p class="muted small">Ningún dispositivo emparejado todavía.</p>';
+    return;
+  }
+  box.innerHTML = trusted.map(t => `<div class="extra-folder-row"><span><b>${esc(t.name)}</b> <small class="muted">${t.online ? "· En línea" : ""}</small></span>
+    <button class="btn small-btn" type="button" data-forget-peer="${esc(t.id)}">Olvidar</button></div>`).join("");
+  $$("[data-forget-peer]", box).forEach(btn => btn.onclick = async () => {
+    await call("connect_forget", btn.dataset.forgetPeer);
+    toast("Dispositivo olvidado.");
+    refreshConnectCard();
+  });
+}
+
+window.__burdamixFolderPicked = async path => {
+  if (!path) return;
+  const r = await call("extra_folder_add", path);
+  if (!r || !r.ok) return toast((r && r.error) || "No pude agregar esa carpeta.", true);
+  toast(r.already ? "Esa carpeta ya estaba agregada." : "Carpeta añadida. Escaneando biblioteca…");
+  refreshExtraFolders();
+  if (typeof Player !== "undefined") Player.refresh();
+};
 
 function applyRuntimeSettings(s) {
   if (!s || typeof P === "undefined") return;
@@ -1286,8 +1393,30 @@ function demoApi() {
     lan_sync_stop: async () => ({ ok: true }),
     lan_sync_run: async () => ({ ok: true }),
     lan_sync_status: async () => ({ running: false, stage: "done", result: { downloaded: 0, uploaded: 0 } }),
-    app_check_update: async () => ({ ok: true, enabled: true, has_update: false, current: "0.6.0-demo" }),
+    app_check_update: async () => ({ ok: true, enabled: true, has_update: false, current: "0.7.0-demo" }),
     app_dismiss_update: async () => ({ ok: true }),
+    playlist_set_cover: async () => ({ ok: true, cover_url: art("#1f4037", "#b5ef4a") }),
+    playlist_clear_cover: async () => ({ ok: true }),
+    playlist_import_m3u: async (_t, name) => ({ ok: true, name: name || "Demo M3U8", total: 3, ids: ["demo0", "demo1"], missing: [["Feid", "Luna"]] }),
+    extra_folders_list: async () => ({ ok: true, folders: [] }),
+    extra_folder_add: async p => ({ ok: true, folders: p ? [p] : [] }),
+    extra_folder_remove: async () => ({ ok: true, folders: [] }),
+    preview_text_batch: async () => ({ kind: "batch", title: "Lista de texto (2)", cover: null, items: [{ key: "b1", title: "Normal", artists: "Feid", album: "Feliz", seconds: 170, cover: "", saved: "", already: false, preview_url: "" }], total: 1, folder: "C:\\Música\\tracks", interludes: [], repeated: 0, limited: false, preselect: ["b1"], view: "vdemo", cards: [] }),
+    download_reorder: async () => ({ ok: true }),
+    download_retry_failed_batch: async () => ({ ok: false, error: "Sin fallidas" }),
+    download_pause: async () => ({ ok: true, paused: true }),
+    download_resume: async () => ({ ok: true, paused: false }),
+    tags_incomplete_library: async () => [],
+    connect_status: async () => ({ ok: true, enabled: true, active: true, device_id: "demo", device_name: "Demo PC", peers: [], trusted: [] }),
+    connect_set_enabled: async on => ({ ok: true, enabled: !!on, peers: [], trusted: [] }),
+    connect_begin_pair: async () => ({ ok: true, pin: "1234", url: "http://192.168.1.50:55555", qr_uri: art("#111", "#b5ef4a") }),
+    connect_pair: async () => ({ ok: false, error: "Demo" }),
+    connect_forget: async () => ({ ok: true }),
+    connect_report_state: async () => ({ ok: true }),
+    connect_poll_commands: async () => [],
+    connect_handoff: async () => ({ ok: false, error: "Demo" }),
+    connect_command: async () => ({ ok: true }),
+    connect_remote_state: async () => ({ ok: false }),
     ...demoTagsApi(art),
     ...demoPlayerApi(art),
   };
@@ -1408,6 +1537,21 @@ function init() {
   $("#trash-restore").onclick = restoreTrash;
   $("#trash-empty").onclick = emptyTrash;
   $("#storage-migrate").onclick = migrateStorage;
+  if ($("#batch-btn")) $("#batch-btn").onclick = openBatchDialog;
+  if ($("#extra-folder-add")) $("#extra-folder-add").onclick = async () => {
+    const h = window.BurdamixAndroid;
+    if (h && typeof h.pickExternalFolder === "function") { h.pickExternalFolder(); return; }
+    const r = await call("extra_folder_add", null);
+    if (r && r.cancelled) return;
+    if (!r || !r.ok) return toast((r && r.error) || "No pude agregar la carpeta.", true);
+    toast("Carpeta añadida. Escaneando biblioteca…");
+    refreshExtraFolders();
+    if (typeof Player !== "undefined") Player.refresh();
+  };
+  if ($("#set-lan-connect")) $("#set-lan-connect").onchange = async ev => {
+    await call("connect_set_enabled", !!ev.target.checked);
+    refreshConnectCard();
+  };
 
   buildFaq();
   initTags();

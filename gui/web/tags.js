@@ -411,6 +411,16 @@ function initTags() {
   wirePicker();
   $("#tags-pick-files").onclick = async () => addPaths(await call("tags_pick_files"));
   $("#tags-pick-folder").onclick = async () => addPaths(await call("tags_pick_folder"));
+  const incBtn = $("#tags-scan-incomplete");
+  if (incBtn) incBtn.onclick = async () => {
+    incBtn.disabled = true;
+    try {
+      const paths = await call("tags_incomplete_library", 100);
+      if (!paths || !paths.length) return toast("Tu biblioteca ya tiene etiquetas y portada completas.");
+      await addPaths(paths);
+      toast(`Cargadas ${paths.length} canciones incompletas.`);
+    } finally { incBtn.disabled = false; }
+  };
   $("#tags-search").onclick = searchAll;
   $("#tags-clear").onclick = () => { if (T.running || T.applying) return toast("Espera a que termine o cancela.", true); T.files = []; renderTags(); };
   $("#tags-list").addEventListener("click", onTagsClick);
