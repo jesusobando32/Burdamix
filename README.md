@@ -275,3 +275,11 @@ pip-compile --generate-hashes --allow-unsafe --strip-extras -o requirements.lock
 ```
 
 **Compilar.** `build_exe.bat` crea el programa con PyInstaller y el zip portable en `build_out\`; `build_installer.bat` crea el instalador (hace falta Inno Setup 6).
+
+### Mejoras de Ingeniería y Escalabilidad (Rama `movil` / `feat/burdamix-engineering-optimization`)
+
+- **Índice SQLite + FTS5 (`library_index.py`) y listas virtualizadas (`gui/web/virtual.js`)**: la biblioteca y la cola paginan y virtualizan el DOM para manejar **10.000 – 25.000 canciones** con arranque en frío inferior a medio segundo y búsqueda FTS5 en milisegundos.
+- **Gestor de descargas y Centro de Diagnóstico (`download_manager.py`, `download_errors.py`, `download_diagnostics.py`)**: cola persistente en SQLite, clasificación de errores y panel de diagnóstico/reparación local en *Ajustes*.
+- **Papelera propia de 30 días y lotes de etiquetas (`gui/tags_jobs.py`)**: restauración/vaciado desde la interfaz con purga automática de >30 días, y etiquetado masivo con pausa/reanudación y bloqueo por archivo.
+- **Dependencias actualizadas**: eliminado `moviepy` (FFmpeg se invoca directamente) e incorporado `yt-dlp-ejs>=0.3.0` para resolución moderna de `yt-dlp`.
+- **Informe técnico completo y benchmarks**: ver [`docs/engineering/qa-optimization/FINAL_REPORT.md`](docs/engineering/qa-optimization/FINAL_REPORT.md).
