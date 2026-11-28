@@ -23,6 +23,7 @@ class SongInfo:
     cover_urls: tuple = ()    # best first; the first that downloads is used
     contributors: tuple = ()  # every artist credited on the song (guests included), when the service says; else just `artist`
     thumb_url: str = ""       # small picture for the window
+    preview_url: str = ""     # 30s official catalog preview audio clip (no YouTube request)
     release_id: str = ""      # MusicBrainz release id, when there is one
     track_id: str = ""        # the service's own id of the song (Deezer, iTunes): what lets the rest of its data be fetched later
     score: float = 0.0        # filled in when the results are ranked
@@ -55,7 +56,9 @@ class SongInfo:
             clean["score"] = float(clean.get("score") or 0)
         except (TypeError, ValueError):
             clean["duration"] = clean["score"] = 0.0
-        for key in ("source", "title", "artist", "album", "album_artist", "year", "genre", "thumb_url", "release_id", "track_id"):
+        for key in ("source", "title", "artist", "album", "album_artist", "year", "genre", "thumb_url", "preview_url", "release_id", "track_id"):
             clean[key] = str(clean.get(key) or "")
+        if clean["preview_url"] and not clean["preview_url"].startswith("https://"):
+            clean["preview_url"] = ""
         clean["kind"] = clean.get("kind") if clean.get("kind") in KINDS else "other"
         return cls(**clean)

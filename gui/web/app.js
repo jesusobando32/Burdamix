@@ -12,8 +12,31 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const folderLabel = path => matchMedia("(max-width: 760px)").matches ? String(path || "").split(/[\\/]+/).filter(Boolean).slice(-2).join(" / ") : path;
 
 let api = null;
-const S = { view: "home", state: {}, cur: null, running: false, poll: null, rows: {}, favCount: 200, stack: [] };
+const S = { view: "home", state: {}, cur: null, running: false, poll: null, rows: {}, favCount: 200, stack: [], wifiWait: false };
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+let previewAudio = null, previewBtnActive = null;
+
+function stopPreview() {
+  if (previewAudio) {
+    try { previewAudio.pause(); previewAudio.removeAttribute("src"); previewAudio.load(); } catch (e) { /* safe */ }
+  }
+  if (previewBtnActive) { previewBtnActive.classList.remove("playing"); previewBtnActive = null; }
+}
+
+function togglePreview(url, btn) {
+  if (!url) return;
+  if (previewBtnActive === btn && previewAudio && !previewAudio.paused) return stopPreview();
+  stopPreview();
+  if (!previewAudio) {
+    previewAudio = new Audio();
+    previewAudio.addEventListener("ended", stopPreview);
+    previewAudio.addEventListener("error", () => { stopPreview(); toast("No pude reproducir la muestra de 30 s.", true); });
+  }
+  previewBtnActive = btn;
+  btn.classList.add("playing");
+  previewAudio.src = url;
+  previewAudio.play().catch(() => stopPreview());
+}
 
 async function call(name, ...args) {
   if (needsNet(name) && navigator.onLine === false) return { error: OFFLINE_TEXT };      // net.js: only these need internet
@@ -66,6 +89,7 @@ const moveSegInd = () => placeInd($("#fav-counts .seg-ind"), $("#fav-counts butt
 
 /* ---------- navigation ---------- */
 function show(view) {
+  stopPreview();
   S.view = view;
   closeLyrics();
   $("#app").dataset.view = view;
@@ -268,8 +292,11 @@ function renderResults() {
       <img src="${esc(item.cover || BLANK)}" alt="" loading="lazy">
       <div class="t"><b title="${esc(item.title)}">${item.number ? `<span class="tno">${item.number}</span>` : ""}${esc(item.title)}</b><span>${esc(item.artists)}${item.saved ? " · guardada " + esc(item.saved) : ""}</span><span class="why hidden"></span>
         <div class="stages hidden" aria-hidden="true"><i></i><i></i><i></i></div></div>
+      ${item.preview_url ? '<button type="button" class="preview-btn" aria-label="Escuchar muestra 30 s" title="Pre-escucha de 30 s"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></button>' : ""}
       <div class="dur">${fmt(item.seconds)}</div><div class="state"></div>`;
     $("input", row).onchange = ev => { ev.target.checked ? c.selected.add(item.key) : c.selected.delete(item.key); paintBar(); paintRow(item.key); };
+    const prevBtn = $(".preview-btn", row);
+    if (prevBtn) prevBtn.onclick = ev => { ev.stopPropagation(); togglePreview(item.preview_url, prevBtn); };
     S.rows[item.key] = row;
     list.append(row);
     paintRow(item.key);
@@ -422,10 +449,13 @@ function paintBar() {
   } else if (c.phase === "running") {
     const k = counts(), done = k.ok + k.bad, total = Object.keys(c.status).length;
     bar.innerHTML = `<div class="grow"><span id="bar-text"><b>Descargando</b> · ${done} de ${total}${k.bad ? ` · ${k.bad} con problemas` : ""}</span>
-      <div class="muted small" id="bar-sub">${esc(queueSummary(c))}</div>
+      <div class="muted small" id="bar-sub">${esc(S.wifiWait ? "Pausado: esperando conexión Wi‑Fi…" : queueSummary(c))}</div>
       <div class="progress" role="progressbar" aria-label="Progreso de la descarga"><i style="width:${total ? Math.round(done / total * 100) : 0}%"></i></div></div>
+      ${S.wifiWait ? '<button class="btn" id="go-mobile-once" type="button">Continuar con datos esta vez</button>' : ""}
       <button class="btn danger" id="cancel">Cancelar</button>`;
     $("#cancel").onclick = async () => { await call("cancel_download"); toast("Cancelando: terminan las que ya empezaron."); };
+    const mob = $("#go-mobile-once");
+    if (mob) mob.onclick = async () => { S.wifiWait = false; await call("download_allow_mobile_once"); paintBar(); toast("Continuando con datos móviles en esta descarga."); };
   } else {
     const k = counts();
     bar.innerHTML = `<div class="grow"><b>${plural(k.ok, "canción descargada", "canciones descargadas")}</b>${k.bad ? ` · ${k.bad} con problemas` : ""}</div>
@@ -439,6 +469,7 @@ function paintBar() {
 }
 
 function newSearch(view = S.cur ? S.cur.view : "home") {
+  stopPreview();
   if (S.cur && S.cur.view === view) S.cur = null;
   S.stack = [];
   S.retry = null;
@@ -477,6 +508,8 @@ function paintSummary() {
 
 /* ---------- downloading ---------- */
 async function startDownload(retry = false) {
+  stopPreview();
+  S.wifiWait = false;
   const c = S.cur;
   if (!c || !c.selected.size) return false;
   const keys = [...c.selected];
@@ -525,9 +558,16 @@ async function pollEvents() {
 function onEvent(e) {
   const c = S.cur;
   if (!c) return;
+  if (e.kind === "wifi_wait") {
+    S.wifiWait = !!e.waiting;
+    barPhase = "";
+    paintBar();
+    return;
+  }
   if (e.kind === "finished") {
     clearInterval(S.poll); S.poll = null;
     S.running = false;
+    S.wifiWait = false;
     c.phase = "finished";
     c.summary = e;
     c.data.items.forEach(i => paintRow(i.key));
@@ -631,6 +671,7 @@ async function loadSettings() {
   renderAccentPicker();
   $("#set-folder-path").textContent = folderLabel(s.effective_downloads_dir); $("#set-folder-path").title = s.effective_downloads_dir;
   $("#set-workers").value = s.workers; $("#set-workers-out").textContent = s.workers;
+  if ($("#set-wifi-only")) $("#set-wifi-only").checked = s.wifi_only !== false;
   $("#set-interludes").checked = s.skip_interludes;
   if ($("#set-auto-lyrics")) $("#set-auto-lyrics").checked = !!s.auto_lyrics;
   if ($("#set-normalize")) $("#set-normalize").checked = !!s.normalize_volume;
@@ -827,6 +868,7 @@ function saveSettingsSoon() {
   const payload = {
     workers: +$("#set-workers").value,
     skip_interludes: $("#set-interludes").checked,
+    wifi_only: $("#set-wifi-only") ? $("#set-wifi-only").checked : true,
     browser: $("#set-browser").value,
     name_style: $("#set-naming").value,
     auto_lyrics: $("#set-auto-lyrics") ? $("#set-auto-lyrics").checked : false,
@@ -841,6 +883,201 @@ function saveSettingsSoon() {
 }
 
 let lastDupGroups = [];
+
+function openDuplicatesModal() {
+  const dlg = $("#tools-dialog");
+  if (!dlg) return;
+  dlg.innerHTML = `<div class="dialog-card tools-modal-card">
+    <div class="diag-head"><h3>Detector de canciones duplicadas</h3><span class="badge" id="dup-badge">Sin analizar</span></div>
+    <p class="muted" id="dup-summary">Encuentra copias repetidas de la misma canción y envía las sobrantes a la papelera conservando Me gusta y playlists.</p>
+    <div class="btn-row diag-actions">
+      <button class="btn primary" id="dup-scan" type="button">Buscar duplicados</button>
+      <button class="btn danger hidden" id="dup-clean" type="button">Enviar copias a papelera</button>
+      <button class="btn" id="tools-close" type="button">Cerrar</button>
+    </div>
+    <div id="dup-list" class="dup-list"></div>
+  </div>`;
+  dlg.classList.remove("hidden");
+  $("#tools-close").onclick = () => dlg.classList.add("hidden");
+  dlg.onclick = ev => { if (ev.target === dlg) dlg.classList.add("hidden"); };
+  $("#dup-scan").onclick = scanDuplicates;
+  $("#dup-clean").onclick = cleanDuplicates;
+  scanDuplicates();
+}
+
+let lastCorruptItems = [];
+
+function openCorruptModal() {
+  const dlg = $("#tools-dialog");
+  if (!dlg) return;
+  dlg.innerHTML = `<div class="dialog-card tools-modal-card">
+    <div class="diag-head"><h3>Detector de archivos dañados</h3><span class="badge" id="corrupt-badge">Listo</span></div>
+    <p class="muted">Detecta MP3 vacíos, cortados o con cabeceras dañadas. Puedes mandarlos a la papelera o re-descargarlos en su misma carpeta.</p>
+    <label class="check"><input id="corrupt-deep" type="checkbox"> Verificación profunda con FFmpeg (más lenta, detecta cortes a mitad de pista)</label>
+    <div class="btn-row diag-actions">
+      <button class="btn primary" id="corrupt-scan" type="button">Analizar biblioteca</button>
+      <button class="btn danger hidden" id="corrupt-trash-all" type="button">Enviar todos a papelera</button>
+      <button class="btn" id="tools-close" type="button">Cerrar</button>
+    </div>
+    <div id="corrupt-list" class="dup-list"></div>
+  </div>`;
+  dlg.classList.remove("hidden");
+  $("#tools-close").onclick = () => dlg.classList.add("hidden");
+  dlg.onclick = ev => { if (ev.target === dlg) dlg.classList.add("hidden"); };
+  $("#corrupt-scan").onclick = scanCorruptFiles;
+  $("#corrupt-trash-all").onclick = trashAllCorrupt;
+  scanCorruptFiles();
+}
+
+async function scanCorruptFiles() {
+  const btn = $("#corrupt-scan"), box = $("#corrupt-list"), badge = $("#corrupt-badge"), trashAll = $("#corrupt-trash-all");
+  if (!btn || !box) return;
+  btn.disabled = true;
+  badge.textContent = "Analizando…"; badge.className = "badge";
+  try {
+    const deep = !!($("#corrupt-deep") && $("#corrupt-deep").checked);
+    const r = await call("library_scan_corrupt", deep);
+    if (!r || !r.ok) { badge.textContent = "Error"; return toast("No pude analizar los archivos.", true); }
+    lastCorruptItems = r.items || [];
+    badge.textContent = lastCorruptItems.length ? `${lastCorruptItems.length} dañados` : `${r.scanned || 0} sanos`;
+    badge.className = "badge " + (lastCorruptItems.length ? "warn" : "ok");
+    trashAll.classList.toggle("hidden", !lastCorruptItems.length);
+    if (!lastCorruptItems.length) {
+      box.innerHTML = `<p class="muted small">Se revisaron ${r.scanned || 0} archivos y no se encontraron errores.</p>`;
+      return;
+    }
+    box.innerHTML = lastCorruptItems.slice(0, 40).map(it => `<div class="dup-group" data-cid="${esc(it.id)}">
+      <b>${esc(it.artist ? `${it.artist} — ${it.title}` : it.title)}</b>
+      <div class="dup-item"><span>${esc(it.reason)}</span><span>${it.size_kb} KB</span></div>
+      <div class="btn-row" style="margin-top:6px"><button class="btn small-btn primary" type="button" data-redl="${esc(it.id)}">Re-descargar</button>
+      <button class="btn small-btn danger" type="button" data-ctrash="${esc(it.id)}">Papelera</button></div></div>`).join("");
+    box.onclick = async ev => {
+      const redl = ev.target.closest("[data-redl]"), tr = ev.target.closest("[data-ctrash]");
+      if (redl) {
+        redl.disabled = true;
+        toast("Re-descargando canción…");
+        const out = await call("library_redownload_corrupt", redl.dataset.redl);
+        if (out && out.ok) { toast(`Re-descargada «${out.title}».`); if (typeof Player !== "undefined") Player.refresh(); scanCorruptFiles(); }
+        else { toast((out && out.error) || "No pude re-descargarla.", true); redl.disabled = false; }
+      } else if (tr) {
+        const out = await call("library_trash_corrupt", [tr.dataset.ctrash]);
+        if (out && out.ok) { toast("Movido a la papelera."); refreshTrash(); if (typeof Player !== "undefined") Player.refresh(); scanCorruptFiles(); }
+      }
+    };
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function trashAllCorrupt() {
+  if (!lastCorruptItems.length) return;
+  const ok = await confirmDialog({
+    title: `¿Enviar ${lastCorruptItems.length} archivos dañados a la papelera?`,
+    text: "Podrás restaurarlos o vaciarlos desde Configuración → Herramientas y mantenimiento → Papelera.",
+    ok: "Enviar a papelera",
+    danger: true,
+  });
+  if (!ok) return;
+  const r = await call("library_trash_corrupt", lastCorruptItems.map(i => i.id));
+  toast(r && r.ok ? `Enviados ${r.removed || 0} archivos a la papelera.` : "No pude moverlos.", !(r && r.ok));
+  refreshTrash();
+  if (typeof Player !== "undefined") Player.refresh();
+  scanCorruptFiles();
+}
+
+let syncCodeCurrent = "", syncPollTimer = 0;
+
+async function startLanSyncServer() {
+  const btn = $("#sync-host-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await call("lan_sync_start");
+    if (!r || !r.ok) return toast((r && r.error) || "No pude abrir el servidor Wi‑Fi.", true);
+    syncCodeCurrent = r.code || "";
+    $("#sync-qr-img").src = r.qr_uri || "";
+    $("#sync-qr-box").classList.remove("hidden");
+    $("#sync-qr-hint").textContent = `Red local ${r.ip}:${r.port}. Escanea el QR desde el otro dispositivo en el mismo Wi‑Fi.`;
+    $("#sync-badge").textContent = "Esperando QR";
+    $("#sync-badge").className = "badge ok";
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function stopLanSyncServer() {
+  await call("lan_sync_stop");
+  syncCodeCurrent = "";
+  $("#sync-qr-box").classList.add("hidden");
+  $("#sync-badge").textContent = "Listo";
+  $("#sync-badge").className = "badge";
+}
+
+function scanLanSyncQr() {
+  if (typeof openQrScanner === "function" && typeof canScanQr === "function" && canScanQr()) {
+    openQrScanner(code => {
+      $("#sync-code-input").value = code;
+      runLanSync(code);
+    });
+    return;
+  }
+  toast("Pega el código burdamix-sync:// generado en el otro dispositivo y pulsa «Sincronizar».");
+  $("#sync-code-input").focus();
+}
+
+async function runLanSync(rawCode) {
+  const code = (rawCode || $("#sync-code-input").value || "").trim();
+  const mode = $("#sync-mode") ? $("#sync-mode").value : "full";
+  const r = await call("lan_sync_run", code, mode);
+  if (!r || !r.ok) return toast((r && r.error) || "No pude iniciar la sincronización.", true);
+  $("#sync-badge").textContent = "Sincronizando…";
+  $("#sync-badge").className = "badge warn";
+  clearInterval(syncPollTimer);
+  syncPollTimer = setInterval(async () => {
+    const st = await call("lan_sync_status");
+    if (!st) return;
+    if (st.running) {
+      $("#sync-summary").textContent = `Sincronizando (${st.stage || "…"}) · ${st.done || 0}/${st.total || 0}`;
+      return;
+    }
+    clearInterval(syncPollTimer); syncPollTimer = 0;
+    if (st.error) {
+      $("#sync-badge").textContent = "Error"; $("#sync-badge").className = "badge bad";
+      $("#sync-summary").textContent = st.error;
+      return toast(st.error, true);
+    }
+    const res = st.result || {};
+    $("#sync-badge").textContent = "Completada"; $("#sync-badge").className = "badge ok";
+    $("#sync-summary").textContent = `Listo: +${res.downloaded || 0} recibidas, +${res.uploaded || 0} enviadas, perfil fusionado.`;
+    toast("Sincronización Wi‑Fi completada.");
+    loadSettings();
+    if (typeof Player !== "undefined") Player.refresh();
+  }, 600);
+}
+
+let latestUpdateTag = "", latestUpdateUrl = "";
+
+async function checkAppUpdates(force = false) {
+  const r = await call("app_check_update", !!force);
+  if (!r || !r.enabled) {
+    if ($("#update-card")) $("#update-card").classList.add("hidden");
+    return;
+  }
+  if (r.has_update && r.url) {
+    latestUpdateTag = r.latest_tag || "";
+    latestUpdateUrl = r.url;
+    if ($("#update-badge")) { $("#update-badge").textContent = r.latest_tag; $("#update-badge").className = "badge warn"; }
+    if ($("#update-summary")) $("#update-summary").textContent = `Disponible: ${r.title || r.latest_tag} (actual: ${r.current}).`;
+    if ($("#app-open-release")) $("#app-open-release").classList.remove("hidden");
+    if (!r.dismissed && $("#update-banner")) {
+      $("#update-banner-text").textContent = `Nueva versión disponible: ${r.latest_tag}`;
+      $("#update-banner").classList.remove("hidden");
+    }
+  } else if (force) {
+    if ($("#update-badge")) { $("#update-badge").textContent = "Al día"; $("#update-badge").className = "badge ok"; }
+    if ($("#update-summary")) $("#update-summary").textContent = `Ya tienes la última versión (${r.current || ""}).`;
+    toast("Burdamix ya está actualizado.");
+  }
+}
 
 async function exportProfile() {
   const btn = $("#profile-export");
@@ -1037,6 +1274,20 @@ function demoApi() {
     tags_resume: async () => ({ ok: true, paused: false }),
     tags_status: async () => ({ busy: false, paused: false }),
     tags_pending: async () => null,
+    download_allow_mobile_once: async () => ({ ok: true }),
+    playlist_check_updates: async () => ({ ok: true, new_count: 0, items: [] }),
+    library_smart_mix: async id => ({ ok: true, seed: id, ids: [id] }),
+    library_scan_corrupt: async () => ({ ok: true, scanned: 58, deep: false, items: [] }),
+    library_trash_corrupt: async () => ({ ok: true, removed: 0, failed: 0 }),
+    library_redownload_corrupt: async () => ({ ok: false, error: "Demo" }),
+    stats_wrapped_preview: async p => ({ ok: true, data_uri: art(p === "year" ? "#1f4037" : "#3a1c71", "#b5ef4a") }),
+    stats_wrapped_card: async () => ({ ok: true, cancelled: true }),
+    lan_sync_start: async () => ({ ok: true, ip: "192.168.1.50", port: 51234, code: "burdamix-sync://1?url=http://192.168.1.50:51234&token=demo", qr_uri: art("#111", "#b5ef4a") }),
+    lan_sync_stop: async () => ({ ok: true }),
+    lan_sync_run: async () => ({ ok: true }),
+    lan_sync_status: async () => ({ running: false, stage: "done", result: { downloaded: 0, uploaded: 0 } }),
+    app_check_update: async () => ({ ok: true, enabled: true, has_update: false, current: "0.6.0-demo" }),
+    app_dismiss_update: async () => ({ ok: true }),
     ...demoTagsApi(art),
     ...demoPlayerApi(art),
   };
@@ -1134,6 +1385,19 @@ function init() {
   };
   if ($("#dup-scan")) $("#dup-scan").onclick = scanDuplicates;
   if ($("#dup-clean")) $("#dup-clean").onclick = cleanDuplicates;
+  if ($("#sync-host-btn")) $("#sync-host-btn").onclick = startLanSyncServer;
+  if ($("#sync-stop-btn")) $("#sync-stop-btn").onclick = stopLanSyncServer;
+  if ($("#sync-scan-btn")) $("#sync-scan-btn").onclick = scanLanSyncQr;
+  if ($("#sync-copy-code")) $("#sync-copy-code").onclick = () => { if (syncCodeCurrent) copyText(syncCodeCurrent); };
+  if ($("#sync-connect-btn")) $("#sync-connect-btn").onclick = () => runLanSync();
+  if ($("#app-check-update")) $("#app-check-update").onclick = () => checkAppUpdates(true);
+  if ($("#app-open-release")) $("#app-open-release").onclick = () => { if (latestUpdateUrl) call("open_external", latestUpdateUrl); };
+  if ($("#update-banner-go")) $("#update-banner-go").onclick = () => { if (latestUpdateUrl) call("open_external", latestUpdateUrl); };
+  if ($("#update-banner-close")) $("#update-banner-close").onclick = () => {
+    $("#update-banner").classList.add("hidden");
+    if (latestUpdateTag) call("app_dismiss_update", latestUpdateTag);
+  };
+  $("#set-wifi-only") && ($("#set-wifi-only").onchange = saveSettingsSoon);
   $("#set-browser").onchange = saveSettingsSoon;
   $("#set-naming").onchange = () => { showNamingExample(); saveSettingsSoon(); };
   $("#set-update").onclick = updateYtdlp;
@@ -1156,6 +1420,7 @@ function init() {
   });
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { moveNavInd(); moveSegInd(); });
   call("get_settings").then(s => { if (s && !s.error) applyRuntimeSettings(s); }).catch(() => {});
+  checkAppUpdates(false).catch(() => {});
   refreshState().then(st => {
     if (st && st.configured === false) { show("tutorial"); toast("Primero conecta el programa con Spotify."); }
   });

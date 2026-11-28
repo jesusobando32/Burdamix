@@ -4,7 +4,7 @@
    Uses player.js (P, trackOf, playList, renderSongList, ...) and the helpers of app.js ($, $$, esc, fmt, plural, call, toast, placeInd). */
 
 const L = { tab: "albums", open: null, groups: { albums: [], playlists: [] }, byKey: new Map(), focus: "", moved: false,
-  liked: new Set(), mine: [], smart: [] };   // smart: the rule-based playlists ({ id, name, builtin, rules, ids, ... })            // the ids of the songs you like; your own playlists ({ id, name, ids })
+  liked: new Set(), mine: [], smart: [], sources: {} };   // smart: rule-based playlists; sources: auto-saved Spotify URLs
 const TABS = [["albums", "Álbumes"], ["playlists", "Playlists"], ["likes", "Me gusta"], ["songs", "Canciones"]];
 const CRATE_TABS = ["albums", "playlists"];
 
@@ -308,6 +308,7 @@ function renderDetail() {
   const g = L.byKey.get(L.open), box = $("#lib-detail");
   if (!g) return;
   const album = g.kind === "album";
+  const hasSource = !album && !g.mine && !g.smart && !!(L.sources && L.sources[String(g.name || g.title || "").trim().toLowerCase()]);
   box.innerHTML = `<button class="linkish back" id="detail-back" type="button">← ${album ? "Álbumes" : "Playlists"}</button>
     <div class="detail-top">
       <div class="detail-art"><span class="sleeve big"${labelStyle(g)}>${DISC}${groupArt(g)}</span></div>
@@ -317,6 +318,7 @@ function renderDetail() {
         <p class="muted">${esc([album ? g.artist : "", plural(g.count, "canción", "canciones"), g.seconds ? durationText(g.seconds) : ""].filter(Boolean).join(" · "))}</p>
         ${g.smart ? `<p class="muted small smart-rules">${esc(describeSmart(g.def))}${g.builtin ? " Viene con Burdamix." : ""}</p>` : ""}
         <div class="btn-row"><button class="btn primary" id="detail-play" type="button"${g.count ? "" : " disabled"}>Reproducir</button><button class="btn" id="detail-shuffle" type="button"${g.count ? "" : " disabled"}>Aleatorio</button><button class="btn" id="detail-share" type="button"${g.count ? "" : " disabled"}>Compartir</button>
+          ${hasSource ? '<button class="btn" id="detail-update" type="button">Actualizar</button>' : ""}
           ${g.mine ? '<button class="btn" id="detail-rename" type="button">Cambiar el nombre</button><button class="btn danger" id="detail-delete" type="button">Eliminar playlist</button>' : g.smart && !g.builtin ? '<button class="btn" id="detail-edit" type="button">Editar reglas</button><button class="btn danger" id="detail-delete" type="button">Eliminar playlist</button>' : ""}</div>
       </div>
     </div>`;
@@ -324,8 +326,25 @@ function renderDetail() {
   $("#detail-play").onclick = () => playList(g.ids);
   $("#detail-share").onclick = () => openShare(g);
   $("#detail-shuffle").onclick = () => { P.shuffle = true; playList(g.ids, g.ids[Math.floor(Math.random() * g.ids.length)]); render(); };
+  if (hasSource) $("#detail-update").onclick = () => checkPlaylistUpdates(g.name || g.title);
   if (g.mine) { $("#detail-rename").onclick = () => renamePlaylist(g); $("#detail-delete").onclick = () => deletePlaylist(g); }
   if (g.smart && !g.builtin) { $("#detail-edit").onclick = () => openSmartEditor(g.def); $("#detail-delete").onclick = () => deleteSmart(g); }
+}
+
+async function checkPlaylistUpdates(groupName) {
+  toast("Buscando canciones nuevas en Spotify…");
+  const r = await call("playlist_check_updates", groupName);
+  if (!r || !r.ok) return toast((r && r.error) || "No pude revisar esta playlist.", true);
+  if (!r.new_count) return toast("Esta playlist ya tiene todas las canciones descargadas.");
+  const ok = await confirmDialog({
+    title: `${plural(r.new_count, "canción nueva", "canciones nuevas")} en «${r.title || groupName}»`,
+    text: `Se descargarán solo las ${r.new_count} pistas nuevas al final de la playlist.`,
+    ok: `Descargar ${r.new_count}`,
+  });
+  if (!ok) return;
+  const start = await call("start_download", (r.items || []).map(i => i.key), r.view);
+  if (!start || !start.ok) return toast((start && start.error) || "No se pudo empezar la descarga.", true);
+  toast(`Descargando ${r.new_count} canciones nuevas en segundo plano…`);
 }
 
 /* ---------- likes and your playlists ---------- */
@@ -337,6 +356,7 @@ async function loadCollections() {
   L.liked = new Set(Array.isArray(state.liked) ? state.liked : []);
   L.mine = Array.isArray(state.playlists) ? state.playlists : [];
   L.smart = Array.isArray(state.smart) ? state.smart : [];
+  L.sources = state.sources && typeof state.sources === "object" ? state.sources : {};
   if (typeof P !== "undefined") P.colVer = (P.colVer || 0) + 1;
 }
 

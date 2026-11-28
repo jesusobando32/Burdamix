@@ -233,11 +233,14 @@ class SpotifyDownloader:
                  skip_interludes=True, interlude_max_seconds=DEFAULT_INTERLUDE_MAX_SECONDS,
                  intro_outro_max_seconds=DEFAULT_INTRO_OUTRO_MAX_SECONDS, short_max_seconds=DEFAULT_SHORT_MAX_SECONDS,
                  dry_run=False, ask_before_download=False, offer_browser_login=False, on_event=None,
-                 name_style=const.DEFAULT_NAME_STYLE, download_manager=None, on_track_saved=None):
+                 name_style=const.DEFAULT_NAME_STYLE, download_manager=None, on_track_saved=None, wifi_check=None):
         self.name_style = name_style if name_style in const.NAME_STYLES else const.DEFAULT_NAME_STYLE
         self.on_event = on_event   # graphical interface: called with (kind, **data) as each song progresses
         self.download_manager = download_manager
         self.on_track_saved = on_track_saved
+        self.wifi_check = wifi_check
+        self._wifi_lock = threading.Lock()
+        self._wifi_waiting = False
         self.cancelled = threading.Event()   # set to stop starting new songs
         self.dry_run = dry_run   # list what would be downloaded and stop
         self.ask_before_download = ask_before_download   # list it, then ask yes/no
@@ -773,8 +776,25 @@ class SpotifyDownloader:
                 self.download_manager.put_cached_links(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000), links)
         return {"existed": False, "tag": tag, "track_path": track_path, "task_id": task_id, "links": links}
 
+    def _wait_for_wifi(self):
+        if self.wifi_check is None or self.wifi_check():
+            return
+        with self._wifi_lock:
+            if not self._wifi_waiting and not self.cancelled.is_set() and not self.wifi_check():
+                self._wifi_waiting = True
+                self._emit("wifi_wait", waiting=True)
+        while not self.cancelled.is_set() and not self.wifi_check():
+            time.sleep(0.5)
+        with self._wifi_lock:
+            if self._wifi_waiting:
+                self._wifi_waiting = False
+                self._emit("wifi_wait", waiting=False)
+
     def _stage_download(self, track, prepared):
         """Stage 2: download raw audio clip via yt-dlp without holding the slot during FFmpeg."""
+        self._wait_for_wifi()
+        if self.cancelled.is_set():
+            raise YoutubeTransientError("Descarga cancelada")
         task_id = prepared.get("task_id")
         if self.download_manager is not None and task_id:
             self.download_manager.update_stage(task_id, "downloading")
