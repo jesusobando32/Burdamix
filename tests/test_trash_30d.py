@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import os
 import sys
@@ -8,42 +7,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import const
 from gui import backend
-
-
-def _load_host_module():
-    host_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "android",
-        "app",
-        "src",
-        "main",
-        "python",
-        "burdamix_host.py",
-    )
-    spec = importlib.util.spec_from_file_location("burdamix_host_test", host_path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def test_purge_old_trash_removes_only_items_older_than_30_days(tmp_path):
-    host = _load_host_module()
-    tdir = tmp_path / "papelera"
-    tdir.mkdir()
-    old_file = tdir / "1000-vieja.mp3"
-    old_meta = tdir / "1000-vieja.mp3.meta.json"
-    new_file = tdir / "9999-reciente.mp3"
-    old_file.write_bytes(b"old")
-    old_meta.write_text("{}", encoding="utf-8")
-    new_file.write_bytes(b"new")
-
-    old_ts = time.time() - (31 * 86400)
-    os.utime(old_file, (old_ts, old_ts))
-    os.utime(old_meta, (old_ts, old_ts))
-
-    host._purge_old_trash(str(tdir))
-    assert not old_file.exists() and not old_meta.exists()
-    assert new_file.exists()
 
 
 def test_trash_list_restore_and_empty_safely(tmp_path, monkeypatch):

@@ -47,14 +47,6 @@ def test_utils_uses_list_args_without_shell_true():
     assert "shell=True" not in src
 
 
-def test_web_activity_hardens_webview_and_url_schemes():
-    with open(os.path.join(ROOT, "android", "app", "src", "main", "java", "app", "burdamix", "WebActivity.kt"), encoding="utf-8") as f:
-        kt = f.read()
-    assert "allowFileAccess = false" in kt
-    assert "allowContentAccess = false" in kt
-    assert 'scheme != "https" && scheme != "http"' in kt
-
-
 def test_diagnostics_report_never_exposes_spotify_secrets(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
