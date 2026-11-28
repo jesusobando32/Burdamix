@@ -21,9 +21,12 @@ import const
 import download_diagnostics
 import download_manager
 import downloader
+import duplicates
 import library
+import loudness
 import lyrics
 import login
+import profile_backup
 import share
 import smart_playlists
 import stats_store
@@ -45,7 +48,16 @@ from exceptions import (MetadataError, InvalidSpotifyURL, SpotifyAlbumNotFound, 
                         SpotifyTrackNotFound)
 from pathutils import sanitize_filename
 
-DEFAULT_SETTINGS = {"downloads_dir": "", "workers": 5, "skip_interludes": True, "browser": "", "name_style": const.DEFAULT_NAME_STYLE}
+DEFAULT_SETTINGS = {
+    "downloads_dir": "",
+    "workers": 5,
+    "skip_interludes": True,
+    "browser": "",
+    "name_style": const.DEFAULT_NAME_STYLE,
+    "auto_lyrics": False,
+    "normalize_volume": False,
+    "haptics": True,
+}
 MAX_WORKERS = 8
 MAX_PLAYER_BYTES = 200_000     # what the player remembers (volume, equalizer, queue): small, so a bad value cannot grow it
 MAX_VIEWS = 12                 # lists kept so that "back" from an album to its artist still downloads into the right folder
@@ -163,6 +175,9 @@ class Api:
             "skip_interludes": bool(settings.get("skip_interludes", True)),
             "browser": browser if browser in SUPPORTED_BROWSERS else "",
             "name_style": settings.get("name_style") if settings.get("name_style") in const.NAME_STYLES else const.DEFAULT_NAME_STYLE,
+            "auto_lyrics": bool(settings.get("auto_lyrics", False)),
+            "normalize_volume": bool(settings.get("normalize_volume", False)),
+            "haptics": bool(settings.get("haptics", True)),
         }
 
     def _downloads_dir(self):
@@ -897,11 +912,27 @@ class Api:
 
     # --- downloading -----------------------------------------------------------------------------------------
 
+    def _on_track_saved_auto_lyrics(self, track, _path):
+        if not self._settings.get("auto_lyrics"):
+            return
+        try:
+            meta = track.get_metadata()
+            raw_artist = meta.get("artist")
+            artist = ", ".join(raw_artist) if isinstance(raw_artist, (list, tuple)) else (raw_artist or track.get_artist())
+            title = meta.get("title") or track.get_title()
+            album = meta.get("album") or ""
+            duration = round((meta.get("duration_ms") or 0) / 1000)
+            self._lyrics.get(artist, title, album, duration)
+        except Exception:
+            pass
+
     def _make_downloader(self, spotify, youtube):
+        on_saved = self._on_track_saved_auto_lyrics if self._settings.get("auto_lyrics") else None
         return SpotifyDownloader(spotify, youtube, BEST_QUALITY_BPS, const.DEFAULT_MAX_LENGTH_FOR_DOWNLOAD,
                                  const.DEFAULT_MIN_VIEWS_FOR_DOWNLOAD, self._settings["workers"],
                                  skip_interludes=self._settings["skip_interludes"], on_event=self._push,
-                                 name_style=self._settings["name_style"], download_manager=self._download_manager)
+                                 name_style=self._settings["name_style"], download_manager=self._download_manager,
+                                 on_track_saved=on_saved)
 
     def _push(self, kind, **data):
         with self._lock:
@@ -1272,3 +1303,164 @@ class Api:
             return {"ok": False, "message": str(error)}
         except (OSError, subprocess.SubprocessError):
             return {"ok": False, "message": "No pude actualizar yt-dlp (¿sin internet?)."}
+
+    # --- volume normalization, profile backup & duplicate detector -------------------------------------------
+
+    def track_loudness(self, track_id):
+        """Return cached or freshly measured LUFS normalization gain_db toward -14 LUFS."""
+        if not isinstance(track_id, str) or not track_id:
+            return {"ok": False, "gain_db": 0.0}
+        path = self._library.path_of(track_id)
+        if not path or not os.path.isfile(path):
+            return {"ok": False, "gain_db": 0.0}
+        try:
+            st = os.stat(path)
+            mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
+            size = st.st_size
+        except OSError:
+            return {"ok": False, "gain_db": 0.0}
+        idx = getattr(self._library, "_index", None)
+        if idx is not None:
+            cached = idx.get_loudness(path, mtime_ns, size)
+            if cached is not None:
+                return {"ok": True, "id": track_id, "gain_db": cached}
+        gain = loudness.measure_gain_db(path)
+        if gain is None:
+            return {"ok": False, "id": track_id, "gain_db": 0.0}
+        if idx is not None:
+            idx.set_loudness(path, mtime_ns, size, gain)
+        return {"ok": True, "id": track_id, "gain_db": gain}
+
+    def profile_export(self):
+        """Export likes, playlists, smart playlists, stats, lyrics, and portable settings as JSON."""
+        data = profile_backup.export_profile(
+            self._library,
+            self._collections,
+            self._smart,
+            self._stats,
+            self._lyrics,
+            self._settings,
+            self._downloads_dir(),
+        )
+        stamp = time.strftime("%Y%m%d-%H%M")
+        return {
+            "ok": True,
+            "filename": f"burdamix-perfil-{stamp}.json",
+            "json": json.dumps(data, ensure_ascii=False, indent=2),
+        }
+
+    def profile_export_file(self):
+        """Write profile backup to share folder (Android) or Save As dialog (Windows)."""
+        exported = self.profile_export()
+        share_dir = os.environ.get("BURDAMIX_SHARE_DIR")
+        if share_dir:
+            os.makedirs(share_dir, exist_ok=True)
+            for name in os.listdir(share_dir):
+                if name.startswith("burdamix-perfil-") and name.endswith(".json"):
+                    try:
+                        os.remove(os.path.join(share_dir, name))
+                    except OSError:
+                        pass
+            target = os.path.join(share_dir, exported["filename"])
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(exported["json"])
+            return {"ok": True, "path": target, "filename": exported["filename"]}
+        if self._window is not None:
+            import webview
+            kind = getattr(getattr(webview, "FileDialog", None), "SAVE", None) or webview.SAVE_DIALOG
+            chosen = self._window.create_file_dialog(
+                kind,
+                directory=self._downloads_dir(),
+                save_filename=exported["filename"],
+                file_types=("Copia Burdamix (*.json)",),
+            )
+            path = chosen[0] if isinstance(chosen, (list, tuple)) and chosen else chosen
+            if not path:
+                return {"ok": False, "cancelled": True}
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(exported["json"])
+            return {"ok": True, "path": path, "filename": os.path.basename(path)}
+        return exported
+
+    def profile_import(self, raw_json):
+        """Merge a portable Burdamix backup JSON string or dict into the current profile."""
+        if isinstance(raw_json, str):
+            if len(raw_json.encode("utf-8", errors="ignore")) > profile_backup.MAX_BACKUP_BYTES:
+                return {"ok": False, "error": "El archivo de copia supera el límite permitido (25 MB)."}
+            try:
+                payload = json.loads(raw_json)
+            except ValueError:
+                return {"ok": False, "error": "Ese archivo no tiene formato JSON válido."}
+        elif isinstance(raw_json, dict):
+            payload = raw_json
+        else:
+            return {"ok": False, "error": "Copia de seguridad inválida."}
+        if not self._library.listing():
+            self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+        try:
+            summary = profile_backup.import_profile(
+                payload,
+                self._library,
+                self._collections,
+                self._smart,
+                self._stats,
+                self._lyrics,
+                downloads_dir=self._downloads_dir(),
+                apply_settings_fn=self.save_settings,
+            )
+            return summary
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}
+
+    def profile_import_file(self):
+        """Open file dialog on desktop and import a Burdamix profile JSON."""
+        if self._window is None:
+            return {"ok": False, "error": "Usa el selector de archivo de la interfaz."}
+        import webview
+        kind = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
+        chosen = self._window.create_file_dialog(kind, directory=self._downloads_dir(), file_types=("Copia Burdamix (*.json)",))
+        path = chosen[0] if isinstance(chosen, (list, tuple)) and chosen else chosen
+        if not path:
+            return {"ok": False, "cancelled": True}
+        try:
+            if os.path.getsize(path) > profile_backup.MAX_BACKUP_BYTES:
+                return {"ok": False, "error": "El archivo de copia supera el límite de 25 MB."}
+            with open(path, encoding="utf-8") as f:
+                raw = f.read()
+        except OSError:
+            return {"ok": False, "error": "No pude leer ese archivo."}
+        return self.profile_import(raw)
+
+    def library_duplicates(self):
+        """Detect probable duplicate songs in the library."""
+        tracks = self._library.listing()
+        if not tracks:
+            tracks = self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())
+        return duplicates.find_duplicates(tracks, self._library.path_of)
+
+    def library_resolve_duplicates(self, pairs):
+        """Move selected duplicate files to trash while preserving likes and playlist memberships."""
+        root = self._downloads_dir()
+        safe_pairs = []
+        for entry in pairs if isinstance(pairs, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            keep_id = entry.get("keep")
+            keep_path = self._library.path_of(keep_id) if isinstance(keep_id, str) else None
+            if not keep_path or not (_is_inside(root, keep_path) or os.path.isfile(keep_path)):
+                continue
+            rem_ids = []
+            for rid in entry.get("remove") or []:
+                rp = self._library.path_of(rid) if isinstance(rid, str) else None
+                if rp and (_is_inside(root, rp) or any(_is_inside(ed, rp) for ed in self._extra_music_dirs())):
+                    rem_ids.append(rid)
+            if rem_ids:
+                safe_pairs.append({"keep": keep_id, "remove": rem_ids})
+        res = duplicates.resolve_duplicates(
+            safe_pairs,
+            self._library.path_of,
+            self._collections,
+            self._trash,
+            on_removed=self._library.forget,
+        )
+        return res
