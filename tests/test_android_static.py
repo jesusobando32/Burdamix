@@ -80,7 +80,17 @@ def test_every_drawable_and_resource_the_code_names_exists_and_is_valid_xml():
     for name in ("PlaybackService.kt", "KeepAliveService.kt", "WebActivity.kt", "Platform.kt"):
         named |= set(re.findall(r"R\.drawable\.(\w+)", read(KOTLIN, name)))
     assert "ic_stat_burdamix" in named
-    required_drawables = {"ic_stat_burdamix", "ic_previous", "ic_next", "ic_play", "ic_pause", "ic_shuffle_on", "ic_shuffle_off"}
+    required_drawables = {
+        "ic_stat_burdamix",
+        "ic_previous",
+        "ic_next",
+        "ic_play",
+        "ic_pause",
+        "ic_shuffle_on",
+        "ic_shuffle_off",
+        "ic_heart_on",
+        "ic_heart_off",
+    }
     for drawable in named | required_drawables:
         path = os.path.join(APP, "res", "drawable", drawable + ".xml")
         assert os.path.isfile(path), drawable
@@ -145,7 +155,7 @@ def test_the_native_media3_engine_owns_audio_focus_becoming_noisy_and_wakelock()
     assert "setAudioAttributes(attrs, true)" in engine
     assert "setHandleAudioBecomingNoisy(true)" in engine
     assert "WAKE_MODE_LOCAL" in engine
-    assert "MediaSessionService" in service
+    assert "MediaLibraryService" in service
     assert "onDestroy" in read(KOTLIN, "WebActivity.kt")
     assert "Do NOT stop PlaybackService" in read(KOTLIN, "WebActivity.kt")
 
@@ -229,3 +239,47 @@ def test_virtual_list_and_async_init_are_wired():
     activity = read(KOTLIN, "WebActivity.kt")
     assert "initPool.execute" in activity
     assert "CompletableFuture" in activity
+
+
+def test_notification_buttons_and_android_auto_without_widget():
+    root = manifest()
+    service_xml = next(s for s in root.iter("service") if s.get(ANDROID_NS + "name") == ".PlaybackService")
+    actions = {a.get(ANDROID_NS + "name") for a in service_xml.iter("action")}
+    assert {
+        "androidx.media3.session.MediaLibraryService",
+        "androidx.media3.session.MediaSessionService",
+        "android.media.browse.MediaBrowserService",
+    } <= actions
+    meta = {m.get(ANDROID_NS + "name"): m.get(ANDROID_NS + "resource") for m in root.iter("meta-data")}
+    assert meta.get("com.google.android.gms.car.application") == "@xml/automotive_app_desc"
+    auto_xml = ET.parse(os.path.join(APP, "res", "xml", "automotive_app_desc.xml")).getroot()
+    assert any(u.get("name") == "media" for u in auto_xml.findall("uses"))
+
+    # Explicitly confirm no home-screen AppWidgetProvider was registered
+    assert not any(r.iter("action") and any(a.get(ANDROID_NS + "name") == "android.appwidget.action.APPWIDGET_UPDATE" for a in r.iter("action")) for r in root.iter("receiver"))
+
+    service_kt = read(KOTLIN, "PlaybackService.kt")
+    assert "CUSTOM_ACTION_SHUFFLE" in service_kt and "CUSTOM_ACTION_LIKE" in service_kt
+    assert "MediaLibraryService()" in service_kt and "LibraryCallback" in service_kt
+    host = read(APP, "python", "burdamix_host.py")
+    for fn in ("auto_children", "auto_search", "is_liked", "toggle_like"):
+        assert f"def {fn}(" in host
+
+
+def test_gapless_loudness_haptics_battery_and_spotify_share_contracts():
+    engine = read(KOTLIN, "NativeAudioEngine.kt")
+    assert "LoudnessEnhancer" in engine and "fun setNormalization" in engine
+    assert "onMediaItemTransition" in engine and "syncGaplessNext" in engine
+
+    activity = read(KOTLIN, "WebActivity.kt")
+    assert "__burdamixSharedText" in activity and "Intent.ACTION_SEND" in activity
+    assert "HapticFeedbackConstants" in activity and "fun haptic" in activity
+    assert "fun isBatteryOptimized" in activity and "fun openBatterySettings" in activity
+
+    permissions = {p.get(ANDROID_NS + "name") for p in manifest().findall("uses-permission")}
+    assert "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" in permissions
+    platform = read(KOTLIN, "Platform.kt")
+    assert "isIgnoringBatteryOptimizations" in platform and "openBatterySettings" in platform
+
+    player_js = read(WEB, "player.js")
+    assert "Sonando ahora" in player_js and "A continuación" in player_js and "q-hist" in player_js
