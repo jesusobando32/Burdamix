@@ -1,0 +1,132 @@
+{
+  "console_errors": [],
+  "page_errors": [],
+  "checks": [
+    {
+      "view": "desktop-home",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflow": 0,
+      "libRows": 0,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-library-crate",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflow": 0,
+      "libRows": 0,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-library-songs",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-player-eq",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-player-queue",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-tags",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-stats",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "desktop-settings-diagnostics",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "mobile-start",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflow": 0,
+      "libRows": 0,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "mobile-library-songs",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "mobile-player-full",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "mobile-settings-diagnostics",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflow": 0,
+      "libRows": 58,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    },
+    {
+      "view": "mobile360-settings-diagnostics",
+      "scrollWidth": 360,
+      "innerWidth": 360,
+      "overflow": 0,
+      "libRows": 0,
+      "smallTargetsCount": 0,
+      "smallTargets": []
+    }
+  ],
+  "virtual_10k": {
+    "render_ms": 71.4,
+    "totalTracks": 10000,
+    "domRowsTop": 36,
+    "domRowsMid": 36,
+    "firstRenderedIndex": "4018",
+    "visibleIndex": "4032",
+    "scrollTop": 250000
+  }
+}

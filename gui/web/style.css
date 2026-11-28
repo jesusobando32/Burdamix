@@ -61,7 +61,7 @@ input:focus-visible, select:focus-visible { outline-offset: 0; }
   transition: width var(--t-slow) var(--ease-out);
 }
 #app:not(.sidebar-open) #sidebar { width: 66px; }
-#main { flex: 1; min-width: 0; position: relative; z-index: 1; }
+#main { flex: 1; min-width: 0; position: relative; z-index: 1; overflow: clip; }
 .side-top { display: flex; align-items: center; gap: 6px; height: 44px; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; }
 .brand img { width: 28px; height: 28px; border-radius: 8px; }

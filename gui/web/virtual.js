@@ -4,16 +4,32 @@
 window.mountVirtualList = function mountVirtualList(opts) {
   const { scroller, container, renderRow, overscan = 12, threshold = 80 } = opts;
   let items = Array.isArray(opts.items) ? opts.items : [];
-  let rowHeight = Math.max(36, Number(opts.rowHeight) || 56);
+  let rowHeight = Math.max(36, Number(opts.rowHeight) || 62);
   let lastKey = "";
   let rafId = 0;
   let destroyed = false;
+  let calibrated = false;
 
   container.style.overflowAnchor = "none";
 
   function clearPadding() {
     container.style.paddingTop = "";
     container.style.paddingBottom = "";
+  }
+
+  function calibrateHeight() {
+    if (calibrated || !container.firstElementChild) return;
+    const h = container.firstElementChild.offsetHeight;
+    if (h >= 36 && h < 160) {
+      const gap = parseFloat(getComputedStyle(container).rowGap) || 0;
+      const measured = h + gap;
+      calibrated = true;
+      if (Math.abs(measured - rowHeight) >= 1) {
+        rowHeight = measured;
+        return true;
+      }
+    }
+    return false;
   }
 
   function renderSlice(force = false) {
@@ -52,6 +68,11 @@ window.mountVirtualList = function mountVirtualList(opts) {
       html += renderRow(items[i], i);
     }
     container.innerHTML = html;
+
+    if (calibrateHeight()) {
+      container.style.paddingTop = (start * rowHeight) + "px";
+      container.style.paddingBottom = (Math.max(0, items.length - end) * rowHeight) + "px";
+    }
   }
 
   function scheduleRender() {
@@ -63,7 +84,7 @@ window.mountVirtualList = function mountVirtualList(opts) {
   }
 
   function onScroll() { scheduleRender(); }
-  function onResize() { lastKey = ""; scheduleRender(); }
+  function onResize() { lastKey = ""; calibrated = false; scheduleRender(); }
 
   scroller.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("resize", onResize, { passive: true });

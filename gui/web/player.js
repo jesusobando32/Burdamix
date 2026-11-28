@@ -803,6 +803,7 @@ function renderQueue() {
   if (panel.classList.contains("hidden")) return;
   const list = $("#q-list");
   if (P.qVirtual) { P.qVirtual.destroy(); P.qVirtual = null; }
+  list.classList.toggle("virtual", P.queue.length > 80);
   if (!P.queue.length) { list.innerHTML = '<p class="muted small q-empty">La cola está vacía. Elige una canción en la biblioteca.</p>'; return; }
   if (typeof window.mountVirtualList === "function") {
     P.qVirtual = window.mountVirtualList({
@@ -1096,6 +1097,7 @@ function renderSongList() {
   }
   const playing = current() && current().id;
   const virtualized = list.length > 80;
+  box.classList.toggle("virtual", virtualized);
   if (typeof window.mountVirtualList === "function") {
     P.libVirtual = window.mountVirtualList({
       scroller: $("#lib-scroll"),
