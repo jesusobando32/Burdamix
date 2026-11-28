@@ -12,9 +12,11 @@ function countListening(el) {
   if (LISTEN.id !== track.id) { resetListening(); LISTEN.id = track.id; }
   const dt = LISTEN.last ? Math.min((now - LISTEN.last) / 1000, 1.5) : 0;    // a gap (the window was asleep) is not listening
   LISTEN.last = now;
-  if (el.paused || LISTEN.counted) return;
+  const active = typeof isPlaying === "function" ? isPlaying() : (el && !el.paused);
+  if (!active || LISTEN.counted) return;
   LISTEN.seconds += dt;
-  const need = Math.min(30, Math.max(5, (isFinite(el.duration) ? el.duration : 60) / 2));
+  const dur = typeof durationSec === "function" ? durationSec() : (el && isFinite(el.duration) ? el.duration : 60);
+  const need = Math.min(30, Math.max(5, (dur > 0 ? dur : 60) / 2));
   if (LISTEN.seconds >= need) { LISTEN.counted = true; call("stats_play", track.id, Math.round(LISTEN.seconds)); }
 }
 
@@ -50,7 +52,7 @@ function paintStats(d) {
   if (!d) { body.innerHTML = '<div class="panel bad"><div class="panel-body"><h3>No pude leer las estadísticas</h3><p class="muted">Cierra y abre la ventana e inténtalo otra vez.</p></div></div>'; return; }
   if (!d.plays) {
     body.innerHTML = `<div class="panel"><div class="panel-ic">${ICONS.search}</div><div class="panel-body"><h3>${ST.period === "all" ? "Todavía no hay escuchas" : "Nada escuchado en este periodo"}</h3>
-      <p class="muted">Lo que escuches en la Biblioteca se cuenta aquí. Una canción cuenta cuando la oyes 30 segundos o la mitad. Todo se queda en tu ordenador.</p></div></div>`;
+      <p class="muted">Lo que escuches en la Biblioteca se cuenta aquí. Una canción cuenta cuando la oyes 30 segundos o la mitad. Todo se queda en este dispositivo.</p></div></div>`;
     return;
   }
   const top = d.artists[0];

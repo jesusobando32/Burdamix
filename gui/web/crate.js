@@ -186,15 +186,26 @@ function layoutCrate() {
     const crate = $("#crate");
     if (!crate || !crate.clientWidth) return;
     const middle = crate.scrollLeft + crate.clientWidth / 2;
+    const children = [...crate.children];
+    // Phase 1: batch all DOM geometric reads before writing any styles (zero layout thrashing)
+    const measured = children.map(el => {
+      const w = el.offsetWidth || 160;
+      const d = (el.offsetLeft + w / 2 - middle) / (w * .7);
+      return { el, d, gap: Math.abs(d) };
+    });
     let nearest = null, nearestGap = Infinity;
-    for (const el of crate.children) {
-      const d = (el.offsetLeft + el.offsetWidth / 2 - middle) / (el.offsetWidth * .7), gap = Math.abs(d);      // in steps from one sleeve to the next
+    for (const m of measured) {
+      if (m.gap < nearestGap) { nearestGap = m.gap; nearest = m.el; }
+    }
+    // Phase 2: batch style writes only for sleeves near viewport (or recently active)
+    for (const m of measured) {
+      const { el, d, gap } = m;
+      el.classList.toggle("focus", el === nearest);
+      if (gap > 4.2) continue;
       el.style.setProperty("--d", clamp(d, -2.4, 2.4).toFixed(3));
       el.style.setProperty("--a", Math.min(gap, 3).toFixed(3));
       el.style.zIndex = String(100 - Math.round(Math.min(gap, 9) * 10));
-      if (gap < nearestGap) { nearestGap = gap; nearest = el; }
     }
-    for (const el of crate.children) el.classList.toggle("focus", el === nearest);
     if (nearest) L.focus = nearest.dataset.key;
   });
 }

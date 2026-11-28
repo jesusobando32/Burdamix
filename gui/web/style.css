@@ -61,7 +61,7 @@ input:focus-visible, select:focus-visible { outline-offset: 0; }
   transition: width var(--t-slow) var(--ease-out);
 }
 #app:not(.sidebar-open) #sidebar { width: 66px; }
-#main { flex: 1; min-width: 0; position: relative; z-index: 1; }
+#main { flex: 1; min-width: 0; position: relative; z-index: 1; overflow: clip; }
 .side-top { display: flex; align-items: center; gap: 6px; height: 44px; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; }
 .brand img { width: 28px; height: 28px; border-radius: 8px; }
@@ -355,6 +355,22 @@ code { background: var(--surface-2); border-radius: 8px; padding: 4px 9px; font:
 .switch input:checked:active + span::after { transform: translateX(14px); }
 .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .about { text-align: center; margin-top: 30px; }
+.diag-card { align-items: stretch; }
+.diag-main { flex: 1; min-width: 0; display: grid; gap: 10px; }
+.diag-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.diag-actions { margin-top: 2px; }
+.diag-details { border-top: 1px solid var(--border); padding-top: 10px; }
+.diag-details summary { cursor: pointer; color: var(--accent-text); font-size: 13.5px; font-weight: 550; }
+.diag-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 14px; margin: 10px 0 0; }
+.diag-grid div { background: var(--surface-2); border-radius: 10px; padding: 8px 10px; min-width: 0; }
+.diag-grid dt { font-size: 11.5px; color: var(--muted); }
+.diag-grid dd { margin: 2px 0 0; font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.diag-issues { margin: 10px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.diag-issues li.critical { color: var(--danger); }
+.diag-issues li.warning { color: var(--warn); }
+.diag-issues li.info { color: var(--muted); }
+.badge.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); font-weight: 600; }
+.badge.bad { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); font-weight: 600; }
 
 #toasts { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 20; justify-items: center; pointer-events: none; }
 .toast { background: #141a15; color: #eef3ef; border-radius: 12px; padding: 10px 18px; box-shadow: var(--shadow); max-width: 80vw; font-size: 14px;
@@ -474,13 +490,13 @@ button.card:active { transform: scale(.985); }
 .bg .b2 { width: 820px; height: 820px; right: -240px; top: 10%; background: radial-gradient(closest-side, rgba(122, 60, 255, .36), transparent); animation-duration: 31s; }
 .bg .b3 { width: 900px; height: 900px; left: 30%; bottom: -520px; background: radial-gradient(closest-side, rgba(255, 79, 139, .26), transparent); animation-duration: 37s; }
 @keyframes drift { to { transform: translate3d(140px, 90px, 0) scale(1.22); } }
-.bg .glow { position: absolute; inset: 0; background: radial-gradient(520px circle at var(--mx, 60%) var(--my, 30%), rgba(181, 239, 74, .09), transparent 62%); animation: none; border-radius: 0; }
+.bg .glow { position: absolute; inset: 0; background: radial-gradient(520px circle at var(--mx, 60%) var(--my, 30%), color-mix(in srgb, var(--accent) 9%, transparent), transparent 62%); animation: none; border-radius: 0; }
 #app.paused .bg i, #app.paused .vinyl { animation-play-state: paused; }
 
 .vinyl { position: absolute; z-index: 0; right: -90px; top: 28px; width: 360px; height: 360px; border-radius: 50%; pointer-events: none;
   background: repeating-radial-gradient(circle at center, #101210 0 2px, #1a1d1a 3px 4px); box-shadow: 0 30px 80px rgba(0, 0, 0, .55);
   animation: vinyl-spin 10s linear infinite; transition: opacity var(--t-slow) var(--ease-out); }
-.vinyl::before { content: ""; position: absolute; inset: 34%; border-radius: 50%; background: conic-gradient(#b5ef4a, #3aa220, #7a3cff, #b5ef4a); }
+.vinyl::before { content: ""; position: absolute; inset: 34%; border-radius: 50%; background: conic-gradient(var(--accent), #3aa220, #7a3cff, var(--accent)); }
 .vinyl::after { content: ""; position: absolute; inset: 48.5%; border-radius: 50%; background: var(--bg); }
 @keyframes vinyl-spin { to { transform: rotate(360deg); } }
 #app[data-view="home"]:has(#home-hero.compact) .vinyl { opacity: 0; animation-play-state: paused; }
@@ -543,6 +559,14 @@ button.card:active { transform: scale(.985); }
   .vinyl { display: none; }
   .bg .b1 { width: 480px; height: 480px; } .bg .b2 { width: 520px; height: 520px; } .bg .b3 { display: none; }
 }
+
+/* ---------- no connection: a small notice, the rest of the window is untouched ---------- */
+#offline { position: fixed; z-index: 80; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 10px); display: flex; align-items: center; gap: 9px; padding: 8px 16px; border-radius: 999px;
+  font-size: 13px; background: rgba(20, 26, 21, .92); border: 1px solid var(--glass-line); box-shadow: var(--shadow); pointer-events: none; white-space: nowrap; max-width: calc(100vw - 24px);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); opacity: 0; transform: translate(-50%, -14px); transition: opacity var(--t-med) ease, transform var(--t-slow) var(--ease-out); }
+#offline.on { opacity: 1; transform: translate(-50%, 0); }
+#offline i { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+#offline span { overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- reduced motion: fewer, gentler; keep fades and state color ---------- */
 @media (prefers-reduced-motion: reduce) {
@@ -618,3 +642,14 @@ button.card:focus-visible .disc { transform: translateX(22%) rotate(70deg); }
 @media (hover: hover) and (pointer: fine) { .st-list li[data-id]:hover { background: var(--surface-2); } }
 @media (max-width: 760px) { .st-bars { height: 120px; } }
 @media (prefers-reduced-motion: reduce) { .st-bar i { transition: none; } }
+
+/* ---------- the colour of the interface (Settings): sixteen round tones ---------- */
+/* Fixed sizes, not aspect-ratio with a width in %: a flex parent measured the card without the circles and squeezed it over the next one. */
+.setting-colour, .setting.setting-colour { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 14px; flex: none; }   /* .setting wraps on a phone: in a column that stretched the card */
+.swatches { display: grid; grid-template-columns: repeat(4, 48px); justify-content: space-between; gap: 16px 14px; }   /* 4 x 4 on a phone */
+.swatch { width: 48px; height: 48px; border-radius: 50%; border: 0; background: var(--sw); padding: 0; cursor: pointer;
+  box-shadow: 0 0 0 2px var(--surface), 0 2px 8px rgba(0, 0, 0, .35); transition: transform var(--t-fast) var(--ease-out), box-shadow var(--t-fast) ease; }
+.swatch:active { transform: scale(.92); }
+.swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--sw), 0 2px 8px rgba(0, 0, 0, .35); }
+.swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+@media (min-width: 761px) { .swatches { grid-template-columns: repeat(8, 40px); justify-content: start; gap: 12px; } .swatch { width: 40px; height: 40px; } }

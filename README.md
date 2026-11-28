@@ -275,3 +275,9 @@ pip-compile --generate-hashes --allow-unsafe --strip-extras -o requirements.lock
 ```
 
 **Compilar.** `build_exe.bat` crea el programa con PyInstaller y el zip portable en `build_out\`; `build_installer.bat` crea el instalador (hace falta Inno Setup 6).
+
+### Mejoras de Escalabilidad y Diagnóstico (Escritorio / Windows)
+
+- **Índice SQLite + FTS5 (`library_index.py`) y listas virtualizadas (`gui/web/virtual.js`)**: biblioteca y cola paginan y virtualizan el DOM para manejar miles de canciones con arranque instantáneo y búsqueda FTS5 en milisegundos.
+- **Gestor de descargas y Centro de Diagnóstico (`download_manager.py`, `download_errors.py`, `download_diagnostics.py`)**: cola persistente en SQLite (5 descargas simultáneas en escritorio), taxonomía de errores y panel *Diagnóstico y reparación* en *Configuración*.
+- **Personalización y lotes (`gui/web/theme.js`, `gui/tags_jobs.py`)**: selector de 16 tonos de interfaz, etiquetado por lotes con pausa/reanudación y bloqueo por archivo, eliminación de `moviepy` (FFmpeg directo) e inclusión de `yt-dlp-ejs>=0.3.0`.

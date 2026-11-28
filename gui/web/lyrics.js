@@ -103,15 +103,20 @@ function lyricLineAt(second) {
 }
 
 function tickLyrics(jump) {
-  if (!LY.open || !LY.lines.length || !P.decks.length) return;
-  const at = lyricLineAt(audioToLyric(deck().el.currentTime + .15));     // a hair early: the eye reads before the ear is done
+  if (!LY.open || !LY.lines.length) return;
+  const nowSec = typeof currentTimeSec === "function" ? currentTimeSec() : (P.decks.length ? deck().el.currentTime : 0);
+  const at = lyricLineAt(audioToLyric(nowSec + .15));     // a hair early: the eye reads before the ear is done
   if (at === LY.at && jump !== true) return;
   const lines = $$(".ly-line", $("#ly-body"));
   lines.forEach((el, i) => { el.classList.toggle("on", i === at); el.classList.toggle("past", i < at); });
   LY.at = at;
   const el = lines[Math.max(at, 0)], box = $("#ly-body");
   if (!el || (Date.now() - LY.userScrolled < 3000 && jump !== true)) return;   // the reader is looking around: do not fight them
-  const top = el.offsetTop - box.clientHeight * .38 + el.offsetHeight / 2;
+  // the line that plays goes in the middle of the box: with the box as offsetParent (position: relative) offsetTop is measured from its top,
+  // and the padding above and below is half the box so even the first and the last lines can reach the middle
+  const half = Math.round(box.clientHeight / 2);
+  $$(".ly-pad", box).forEach(pad => { if (pad.style.height !== half + "px") pad.style.height = half + "px"; });
+  const top = el.offsetTop - half + el.offsetHeight / 2;
   box.scrollTo({ top, behavior: jump === true ? "auto" : "smooth" });
 }
 

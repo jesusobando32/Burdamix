@@ -261,8 +261,16 @@ class YouTube:
 
     def _options(self, **extra):
         # A slow network needs patience: wait longer for each answer and try the page and the data again before giving up.
-        options = {'quiet': True, 'no_warnings': True, 'noprogress': True,
-                   'socket_timeout': 40, 'extractor_retries': 3, 'retries': 3}
+        from download_manager import ytdlp_cache_dir
+        options = {
+            'quiet': True,
+            'no_warnings': True,
+            'noprogress': True,
+            'socket_timeout': 40,
+            'extractor_retries': 3,
+            'retries': 3,
+            'cachedir': ytdlp_cache_dir(),
+        }
         if self.cookies_from_browser:
             options['cookiesfrombrowser'] = (self.cookies_from_browser,)
         options.update(extra)

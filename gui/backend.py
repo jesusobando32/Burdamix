@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import webbrowser
@@ -17,6 +18,8 @@ from urllib.parse import urlparse
 
 import collections_store
 import const
+import download_diagnostics
+import download_manager
 import downloader
 import library
 import lyrics
@@ -100,15 +103,18 @@ class Api:
         self._busy = False
         self._window = None
         self._cover_tagger = None   # finds the pictures shown for searched songs (kept: it remembers what it found)
-        self._library = library.Library()
+        self._library = library.Library(index_path=os.path.join(const.data_dir(), "library.db"))
         self._player_lock = threading.Lock()
         self._trash = trash.move_to_recycle_bin          # what deletes a song; the tests give it a stand-in
-        self._media = library.MediaServer(self._library)   # started with the first library request
+        self._trash_dir = None
+        cover_cache = os.path.join(os.environ.get("BURDAMIX_CACHE_DIR") or os.path.join(const.data_dir(), "cache"), "covers")
+        self._media = library.MediaServer(self._library, cover_cache_dir=cover_cache)   # started with the first library request
+        self._download_manager = download_manager.DownloadManager(os.path.join(const.data_dir(), "downloads_queue.db"))
         self._collections = collections_store.Collections(os.path.join(const.data_dir(), "collections.json"))   # likes and your playlists
         self._smart = smart_playlists.SmartStore(os.path.join(const.data_dir(), "smart.json"))   # your smart playlists (rules, not songs)
         self._stats = stats_store.Stats(os.path.join(const.data_dir(), "plays.jsonl"))   # what you listened to, one line per listen
         self._lyrics = lyrics.Lyrics(os.path.join(const.data_dir(), "lyrics.json"))   # asked of LRCLIB once, then kept here
-        self._tags = TagJobs(on_renamed=self._collections.renamed)      # "Completar etiquetas": its own jobs and events, apart from the downloads
+        self._tags = TagJobs(on_renamed=self._collections.renamed, queue_path=os.path.join(const.data_dir(), "tags_queue.json"))
         self._settings = self._load_settings()
         self._apply_settings()
 
@@ -134,6 +140,7 @@ class Api:
 
     def _load_settings(self):
         settings = dict(DEFAULT_SETTINGS)
+        settings["workers"] = download_manager.default_workers_for_platform()
         try:
             with open(self._settings_path(), encoding="utf-8") as f:
                 saved = json.load(f)
@@ -278,15 +285,43 @@ class Api:
                 covers.append(data)
         return covers
 
-    def share_card_save(self, ids, name, by=""):
-        """Draws the card of the playlist and asks where to save it. Answers {ok, path} (or {ok: False, cancelled: True})."""
+    def _card_of(self, ids, name, by):
+        """(the picture of the playlist's card as PNG bytes, the answer of share_make); the answer alone when it failed."""
         made = self.share_make(ids, name, by)
         if not made["ok"]:
-            return made
+            return None, made
         items = self._by_ids(ids)
-        covers = self._covers_of(items)
-        card = share.render_card(name.strip()[:80], (by or "").strip()[:40], made["count"], sum(t.get("duration") or 0 for t in items), covers, made["code"])
+        card = share.render_card(name.strip()[:80], (by or "").strip()[:40], made["count"], sum(t.get("duration") or 0 for t in items), self._covers_of(items), made["code"])
+        return card, made
+
+    def share_card_save(self, ids, name, by=""):
+        """Draws the card of the playlist and asks where to save it. Answers {ok, path} (or {ok: False, cancelled: True})."""
+        card, made = self._card_of(ids, name, by)
+        if card is None:
+            return made
         return self._save_as(f"{sanitize_filename(name.strip()) or 'playlist'}.png", card, ("Imagen PNG (*.png)",))
+
+    def share_card_file(self, ids, name, by=""):
+        """The card as a file in the app's share folder, for the phone's share sheet (no question about where). Answers {ok, path}.
+        Cards of earlier days are removed from that folder first, so it never grows."""
+        card, made = self._card_of(ids, name, by)
+        if card is None:
+            return made
+        folder = os.environ.get("BURDAMIX_SHARE_DIR") or os.path.join(const.data_dir(), "share")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            for old in os.listdir(folder):
+                path = os.path.join(folder, old)
+                if old.endswith(".png") and os.path.isfile(path) and time.time() - os.path.getmtime(path) > 86400:
+                    os.remove(path)
+            path = os.path.join(folder, f"{sanitize_filename(name.strip()) or 'playlist'}.png")
+            if not _is_inside(folder, path):
+                return {"ok": False, "error": "Nombre de tarjeta no válido."}
+            with open(path, "wb") as f:
+                f.write(card)
+        except OSError:
+            return {"ok": False, "error": "No pude preparar la tarjeta para compartirla."}
+        return {"ok": True, "path": path}
 
     def playlist_export_m3u(self, ids, name):
         """The playlist as a .m3u8 for other players (it lists the files of this computer). Asks where to save it."""
@@ -362,7 +397,12 @@ class Api:
         return self.share_read(code) if code else {"ok": False, "error": "Ese archivo no es una tarjeta de Burdamix."}
 
     def _song(self, track_id):
-        return next((t for t in self._library.listing() if isinstance(track_id, str) and t["id"] == track_id), None)
+        if not isinstance(track_id, str):
+            return None
+        found = self._library.get_track(track_id)
+        if found is not None:
+            return found
+        return next((t for t in self._library.listing() if t["id"] == track_id), None)
 
     def lyrics_get(self, track_id):
         """The lyrics of a song of the library: {ok, synced: [[second, line]], plain, manual}, or {ok: False, error}."""
@@ -483,17 +523,49 @@ class Api:
         paths = (self._library.path_of(i) for i in ids if isinstance(i, str))
         return [p for p in paths if p]
 
-    def library_list(self):
-        """Every song in the downloads folder, with the local addresses the page plays and shows covers from."""
+    def _extra_music_dirs(self):
+        raw = os.environ.get("BURDAMIX_EXTRA_MUSIC_DIRS")
+        if not raw:
+            return ()
+        try:
+            dirs = json.loads(raw)
+            return tuple(d for d in dirs if isinstance(d, str) and os.path.isdir(d))
+        except ValueError:
+            return ()
+
+    def _serialize_track(self, track):
+        item = {k: v for k, v in track.items() if k != "path"}
+        item["url"] = self._media.audio_url(item["id"])
+        item["cover_url"] = f'{self._media.cover_url(item["id"])}?v={int(item["added"])}' if item.get("cover") else ""
+        return item
+
+    def library_quick(self):
+        """Instant persisted track listing from SQLite before running a full incremental scan."""
         if not self._media.port:
             self._media.start()
-        tracks = []
-        for track in self._library.scan(self._downloads_dir()):
-            track = {k: v for k, v in track.items() if k != "path"}
-            track["url"] = self._media.audio_url(track["id"])
-            track["cover_url"] = f'{self._media.cover_url(track["id"])}?v={int(track["added"])}' if track["cover"] else ""
-            tracks.append(track)
+        tracks = [self._serialize_track(t) for t in self._library.quick_listing(self._downloads_dir())]
         return {"tracks": tracks}
+
+    def library_list(self):
+        """Every song in the downloads folder (plus extra Android roots), with the local addresses the page plays and shows covers from."""
+        if not self._media.port:
+            self._media.start()
+        tracks = [self._serialize_track(t) for t in self._library.scan(self._downloads_dir(), extra_folders=self._extra_music_dirs())]
+        return {"tracks": tracks}
+
+    def library_query(self, q="", kind="", group_name="", sort="artist", offset=0, limit=120):
+        """Indexed paginated search over the library without exposing disk paths."""
+        if not self._media.port:
+            self._media.start()
+        total, items = self._library.query(
+            q=str(q or ""),
+            kind=str(kind or ""),
+            group_name=str(group_name or ""),
+            sort=str(sort or "artist"),
+            offset=max(0, int(offset or 0)),
+            limit=max(1, min(500, int(limit or 120))),
+        )
+        return {"total": total, "tracks": [self._serialize_track(t) for t in items]}
 
     def get_player(self):
         """What the player remembered last time (volume, last song, equalizer, crossfade); {} the first time."""
@@ -799,7 +871,8 @@ class Api:
         except (SpotifyRetrievalError, InvalidSpotifyURL):
             return {"error": "No pude leer eso de Spotify. Las playlists solo se pueden leer si son TUYAS."}
         except Exception as error:
-            return {"error": f"Algo salió mal al leer el enlace ({type(error).__name__})."}
+            traceback.print_exc()   # on Android this reaches logcat (python.stderr)
+            return {"error": f"Algo salió mal al leer el enlace ({type(error).__name__}: {str(error)[:160]})."}
 
         tracks, interludes = helper.split_interludes(tracks)
         plan, repeated, _renamed = plan_filenames(tracks, self._settings["name_style"])
@@ -828,7 +901,7 @@ class Api:
         return SpotifyDownloader(spotify, youtube, BEST_QUALITY_BPS, const.DEFAULT_MAX_LENGTH_FOR_DOWNLOAD,
                                  const.DEFAULT_MIN_VIEWS_FOR_DOWNLOAD, self._settings["workers"],
                                  skip_interludes=self._settings["skip_interludes"], on_event=self._push,
-                                 name_style=self._settings["name_style"])
+                                 name_style=self._settings["name_style"], download_manager=self._download_manager)
 
     def _push(self, kind, **data):
         with self._lock:
@@ -861,20 +934,39 @@ class Api:
         d = None
         try:
             tempdirs.clean_stale()
+            self._download_manager.enqueue_batch(
+                [{"key": t.resource_id, "title": t.get_title(), "artist": t.get_artist()} for t in chosen],
+                pending["output_path"],
+            )
             d = self._make_downloader(pending["spotify"], YouTube(self._settings["browser"] or None))
             d._tagger = self._cover_tagger   # searched songs are tagged with the cover already found for the preview (None: made when needed)
             d.completer = self._catalog.complete
             self._downloader = d
             d.prep_folder(pending["output_path"])
+            before_files = set()
+            if os.environ.get("BURDAMIX_PLATFORM") == "android" and os.path.isdir(pending["output_path"]):
+                before_files = {f for f in os.listdir(pending["output_path"]) if f.lower().endswith(".mp3")}
             skipped = d.download_tracks(pending["output_path"], chosen)
+
+            if os.environ.get("BURDAMIX_PLATFORM") == "android" and os.path.isdir(pending["output_path"]):
+                self._export_android_downloads(pending["output_path"], before_files)
 
             summary["blocked"] = d.blocked
             summary["cancelled"] = d.cancelled.is_set()
             summary["outdated_ytdlp"] = any(suggests_outdated_ytdlp(e) for _, e in skipped)
             for track, error in skipped:
+                tid = self._download_manager.task_id_for(track.resource_id, pending["output_path"])
+                self._download_manager.record_failure(tid, track.get_title(), error)
                 summary["failed"].append({"key": track.resource_id, "title": track.get_title(),
                                           "artists": track.get_artist(), "reason": friendly_reason(error),
                                           "category": reason_category(error)})
+            failed_ids = {t.resource_id for t, _ in skipped}
+            for track in chosen:
+                if track.resource_id not in failed_ids and not d.cancelled.is_set():
+                    tid = self._download_manager.task_id_for(track.resource_id, pending["output_path"])
+                    self._download_manager.mark_done(tid)
+            if d.cancelled.is_set():
+                self._download_manager.mark_cancelled()
             summary["advice"] = [ADVICE[c] for c in ADVICE if any(f["category"] == c for f in summary["failed"])]
         except Exception as error:   # whatever happens, the window must hear the download ended
             summary["error"] = f"La descarga se detuvo ({type(error).__name__})."
@@ -885,11 +977,71 @@ class Api:
             self._busy = False
             self._push("finished", **summary)
 
+    def _export_android_downloads(self, output_path, before_files):
+        """Best-effort publish of newly saved MP3 files into public Music/Burdamix via MediaStore."""
+        try:
+            from java import jclass
+            app = jclass("com.chaquo.python.android.AndroidPlatform").getApplication()
+            storage = jclass("app.burdamix.Storage")
+            root = self._downloads_dir()
+            try:
+                rel_sub = os.path.relpath(output_path, root).replace("\\", "/").strip(".")
+            except ValueError:
+                rel_sub = ""
+            if rel_sub == ".":
+                rel_sub = ""
+            for name in os.listdir(output_path):
+                if name.lower().endswith(".mp3") and name not in before_files:
+                    full = os.path.join(output_path, name)
+                    if os.path.isfile(full):
+                        storage.exportToPublicMusic(app, full, rel_sub)
+        except Exception:
+            pass
+
     def cancel_download(self):
         d = self._downloader
         if d is not None:
             d.cancelled.set()
+        self._download_manager.mark_cancelled()
         return d is not None
+
+    # --- download diagnostics, queue & cache repair -------------------------------------------------------------
+
+    def diagnostics_report(self):
+        return download_diagnostics.diagnose(self._downloads_dir(), manager=self._download_manager, busy=self._busy)
+
+    def diagnostics_clear_cache(self, scope="ytdlp"):
+        return download_diagnostics.clear_cache(str(scope or "ytdlp"), manager=self._download_manager, media_server=self._media)
+
+    def diagnostics_repair(self):
+        return download_diagnostics.repair(
+            self._downloads_dir(),
+            manager=self._download_manager,
+            media_server=self._media,
+            downloader_ref=self._downloader,
+        )
+
+    def diagnostics_check_updates(self):
+        return download_diagnostics.check_updates()
+
+    def download_queue_status(self):
+        return self._download_manager.status_summary()
+
+    def download_pause(self):
+        self._download_manager.pause_all("Pausado por el usuario.")
+        return {"ok": True, **self._download_manager.status_summary()}
+
+    def download_resume(self):
+        self._download_manager.resume_all()
+        return {"ok": True, **self._download_manager.status_summary()}
+
+    def download_retry_failed(self):
+        count = self._download_manager.retry_failed()
+        return {"ok": True, "requeued": count, **self._download_manager.status_summary()}
+
+    def download_clear_done(self):
+        cleared = self._download_manager.clear_finished()
+        return {"ok": True, "cleared": cleared, **self._download_manager.status_summary()}
 
     # --- completing tags and covers of audio files ---------------------------------------------------------------
 
@@ -917,6 +1069,10 @@ class Api:
     def tags_set_cover(self, path, image_path):
         return self._tags.set_cover(path, image_path)
 
+    def tags_set_cover_data(self, path, data_b64):
+        """A cover sent as bytes (the phone's picker gives the picture, not a path)."""
+        return self._tags.set_cover_data(path, data_b64)
+
     def tags_scan(self, paths):
         return self._tags.scan(paths if isinstance(paths, list) else [])
 
@@ -935,8 +1091,131 @@ class Api:
     def tags_cancel(self):
         return self._tags.cancel()
 
+    def tags_pause(self):
+        return {"ok": self._tags.pause(), **self._tags.status()}
+
+    def tags_resume(self):
+        return {"ok": self._tags.resume(), **self._tags.status()}
+
+    def tags_status(self):
+        return self._tags.status()
+
+    def tags_pending(self):
+        return self._tags.pending_recovery()
+
     def get_tag_events(self):
         return self._tags.get_events()
+
+    # --- 30-day own trash bin (Android & custom bin) ----------------------------------------------------------
+
+    def _effective_trash_dir(self):
+        if self._trash_dir:
+            return self._trash_dir
+        if os.environ.get("BURDAMIX_PLATFORM") == "android":
+            return os.path.join(const.data_dir(), "papelera")
+        return None
+
+    def trash_list(self):
+        tdir = self._effective_trash_dir()
+        if not tdir or not os.path.isdir(tdir):
+            return {"supported": bool(tdir), "items": []}
+        items = []
+        for name in sorted(os.listdir(tdir)):
+            if name.endswith(".meta.json"):
+                continue
+            full = os.path.join(tdir, name)
+            if not os.path.isfile(full):
+                continue
+            meta = {}
+            meta_path = full + ".meta.json"
+            if os.path.isfile(meta_path):
+                try:
+                    with open(meta_path, encoding="utf-8") as mf:
+                        loaded = json.load(mf)
+                    if isinstance(loaded, dict):
+                        meta = loaded
+                except (OSError, ValueError):
+                    pass
+            try:
+                deleted_at = float(meta.get("deleted_at") or os.path.getmtime(full))
+                size = os.path.getsize(full)
+            except OSError:
+                deleted_at, size = time.time(), 0
+            days_left = max(0, 30 - int((time.time() - deleted_at) / 86400))
+            items.append({
+                "trash_name": name,
+                "name": meta.get("name") or name,
+                "deleted_at": deleted_at,
+                "days_left": days_left,
+                "size_kb": round(size / 1024, 1),
+            })
+        items.sort(key=lambda it: -it["deleted_at"])
+        return {"supported": True, "items": items}
+
+    def trash_restore(self, trash_names=None):
+        import shutil
+        tdir = self._effective_trash_dir()
+        if not tdir or not os.path.isdir(tdir):
+            return {"ok": False, "restored": 0, "failed": 0, "error": "Papelera no disponible."}
+        names = list(trash_names) if isinstance(trash_names, (list, tuple)) else [
+            n for n in os.listdir(tdir) if not n.endswith(".meta.json")
+        ]
+        restored, failed = 0, 0
+        dl_root = self._downloads_dir()
+        for name in names:
+            if not isinstance(name, str) or name.endswith(".meta.json"):
+                continue
+            src = os.path.join(tdir, name)
+            if not _is_inside(tdir, src) or not os.path.isfile(src):
+                failed += 1
+                continue
+            meta_path = src + ".meta.json"
+            dest = None
+            if os.path.isfile(meta_path):
+                try:
+                    with open(meta_path, encoding="utf-8") as mf:
+                        meta = json.load(mf)
+                    orig = meta.get("original_path")
+                    if isinstance(orig, str) and _is_inside(dl_root, orig):
+                        dest = orig
+                except (OSError, ValueError):
+                    pass
+            if not dest:
+                clean = re.sub(r"^\d+-", "", os.path.basename(name)) or os.path.basename(name)
+                dest = os.path.join(dl_root, "restored", clean)
+            if not _is_inside(dl_root, dest):
+                failed += 1
+                continue
+            try:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                if os.path.exists(dest):
+                    stem, ext = os.path.splitext(dest)
+                    dest = f"{stem} (restaurado {int(time.time())}){ext}"
+                shutil.move(src, dest)
+                if os.path.isfile(meta_path):
+                    os.remove(meta_path)
+                restored += 1
+            except OSError:
+                failed += 1
+        return {"ok": failed == 0, "restored": restored, "failed": failed}
+
+    def trash_empty(self):
+        tdir = self._effective_trash_dir()
+        if not tdir or not os.path.isdir(tdir):
+            return {"ok": True, "removed": 0}
+        removed = 0
+        for name in os.listdir(tdir):
+            full = os.path.join(tdir, name)
+            if not _is_inside(tdir, full):
+                continue
+            try:
+                if os.path.isfile(full):
+                    os.remove(full)
+                    if not name.endswith(".meta.json"):
+                        removed += 1
+            except OSError:
+                pass
+        return {"ok": True, "removed": removed}
 
     # --- folders and updates ---------------------------------------------------------------------------------
 
@@ -964,8 +1243,20 @@ class Api:
         return chosen[0] if chosen else None
 
     def update_ytdlp(self):
-        """Look for a newer yt-dlp. In the compiled program it is downloaded; as a script, pip does it."""
+        """Look for a newer yt-dlp. On Android it checks safely against PyPI without invoking pip."""
         try:
+            if os.environ.get("BURDAMIX_PLATFORM") == "android":
+                report = download_diagnostics.check_updates()
+                if not report.get("ok"):
+                    return {"ok": False, "message": report.get("error") or "No pude comprobar actualizaciones."}
+                yt = report.get("ytdlp") or {}
+                if yt.get("update_available"):
+                    return {
+                        "ok": True,
+                        "restart": False,
+                        "message": f"Hay una versión nueva de yt-dlp ({yt.get('latest')} frente a {yt.get('current')}). Actualiza el APK oficial de Burdamix.",
+                    }
+                return {"ok": True, "message": f"yt-dlp {yt.get('current', '')} ya está al día."}
             if const.IS_FROZEN:
                 result = updater.download_latest_ytdlp()
                 if result is None:

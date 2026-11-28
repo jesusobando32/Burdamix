@@ -2,8 +2,9 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Burdamix</title>
+<link rel="icon" type="image/png" href="logo.png">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="player.css">
 <link rel="stylesheet" href="crate.css">
@@ -162,7 +163,7 @@
     <section class="view" id="view-stats">
       <div class="scroll page stats-page">
         <h1>Estadísticas</h1>
-        <p class="muted">Lo que has escuchado, solo guardado en este ordenador.</p>
+        <p class="muted">Lo que has escuchado, solo guardado en este dispositivo.</p>
         <div class="seg" id="st-periods" role="group" aria-label="Periodo">
           <i class="seg-ind" aria-hidden="true"></i>
           <button type="button" data-p="week">Semana</button><button type="button" data-p="month">Mes</button><button type="button" data-p="year">Año</button><button type="button" data-p="all">Siempre</button>
@@ -278,6 +279,11 @@
           <div class="btn-row"><button class="btn" id="set-folder-open">Abrir</button><button class="btn primary" id="set-folder-change">Cambiar…</button></div>
         </div>
 
+        <div class="card setting setting-colour">
+          <div><h2 class="h3">Color de la interfaz</h2><p class="muted">El verde lima es el de siempre. Elige otro tono suave para los botones, las pestañas y la letra que suena.</p></div>
+          <div class="swatches" id="accent-swatches" role="radiogroup" aria-label="Color de la interfaz"></div>
+        </div>
+
         <div class="card setting">
           <div><h2 class="h3">Canciones a la vez</h2><p class="muted">Más es más rápido, pero YouTube puede bloquearte si pides demasiadas. 5 va bien.</p></div>
           <div class="slider"><input id="set-workers" type="range" min="1" max="8" step="1"><output id="set-workers-out">5</output></div>
@@ -304,6 +310,53 @@
         <div class="card setting">
           <div><h2 class="h3">Actualizar yt-dlp</h2><p class="muted" id="set-ytdlp">YouTube cambia cada pocas semanas. Si una descarga falla de repente, actualiza esto.</p></div>
           <button class="btn" id="set-update">Buscar actualización</button>
+        </div>
+
+        <div class="card setting diag-card" id="diag-card">
+          <div class="diag-main">
+            <div class="diag-head">
+              <h2 class="h3">Motor de descargas</h2>
+              <span class="badge" id="diag-badge">Sin comprobar</span>
+            </div>
+            <p class="muted" id="diag-summary">Comprueba yt-dlp, FFmpeg, caché y almacenamiento local sin perder tus canciones ni listas.</p>
+            <div class="btn-row diag-actions">
+              <button class="btn" id="diag-run" type="button">Diagnosticar motor</button>
+              <button class="btn primary" id="diag-repair" type="button">Reparar motor de descargas</button>
+              <button class="btn" id="diag-clear-cache" type="button">Limpiar caché de yt-dlp</button>
+              <button class="btn" id="diag-check-updates" type="button">Comprobar actualizaciones</button>
+            </div>
+            <details class="diag-details" id="diag-details">
+              <summary>Detalles técnicos</summary>
+              <div id="diag-tech" class="muted small">Pulsa «Diagnosticar motor» para inspeccionar el estado completo.</div>
+            </details>
+          </div>
+        </div>
+
+        <div class="card setting diag-card hidden" id="trash-card">
+          <div class="diag-main">
+            <div class="diag-head">
+              <h2 class="h3">Papelera de Burdamix (30 días)</h2>
+              <span class="badge" id="trash-count">0 elementos</span>
+            </div>
+            <p class="muted" id="trash-summary">Las canciones eliminadas aquí se conservan hasta 30 días antes de borrarse definitivamente.</p>
+            <div class="btn-row diag-actions">
+              <button class="btn" id="trash-restore" type="button">Restaurar todo</button>
+              <button class="btn danger" id="trash-empty" type="button">Vaciar papelera</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card setting diag-card hidden" id="storage-card">
+          <div class="diag-main">
+            <div class="diag-head">
+              <h2 class="h3">Almacenamiento público (Música/Burdamix)</h2>
+              <span class="badge warn" id="storage-badge">Migración disponible</span>
+            </div>
+            <p class="muted" id="storage-summary">Hay canciones guardadas en la carpeta privada anterior que podrían perderse si desinstalas la app.</p>
+            <div class="btn-row diag-actions">
+              <button class="btn primary" id="storage-migrate" type="button">Migrar canciones a Música/Burdamix</button>
+            </div>
+          </div>
         </div>
 
         <p class="muted small about" id="about"></p>
@@ -409,7 +462,10 @@
 <div id="share-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Compartir playlist"></div>
 <div id="import-dialog" class="dialog hidden" role="dialog" aria-modal="true" aria-label="Importar playlist"></div>
 <div id="toasts" aria-live="polite"></div>
+<script src="theme.js"></script>
 <script src="fx.js"></script>
+<script src="net.js"></script>
+<script src="virtual.js"></script>
 <script src="tags.js"></script>
 <script src="player.js"></script>
 <script src="crate.js"></script>

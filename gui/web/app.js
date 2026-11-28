@@ -7,14 +7,18 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = sec => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/* A folder as people say it. On the phone the whole path (/storage/emulated/0/Android/data/...) means nothing and never fits, so only its
+   last two folders are shown; the whole path stays in the tooltip. On the desktop it is shown as it is. */
+const folderLabel = path => matchMedia("(max-width: 760px)").matches ? String(path || "").split(/[\\/]+/).filter(Boolean).slice(-2).join(" / ") : path;
 
 let api = null;
 const S = { view: "home", state: {}, cur: null, running: false, poll: null, rows: {}, favCount: 200, stack: [] };
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
 
 async function call(name, ...args) {
+  if (needsNet(name) && navigator.onLine === false) return { error: OFFLINE_TEXT };      // net.js: only these need internet
   try { return await api[name](...args); }
-  catch (e) { return { error: "Algo salió mal dentro del programa." }; }
+  catch (e) { return { error: "Algo salió mal dentro del programa." + (e && e.name ? ` (${e.name}: ${String(e.message || "").slice(0, 160)})` : "") }; }
 }
 
 function toast(text, bad = false, action = null) {
@@ -170,8 +174,9 @@ function handlePreview(view, r) {
       $$("[data-fill]", box).forEach(b => b.onclick = () => { $("#link").value = b.dataset.fill; submitLink(); });
       return;
     }
-    box.innerHTML = `<div class="panel with-ic ${needsSetup ? "warn" : "bad"}"><div class="panel-ic">${ICONS.alert}</div><div class="panel-body">
-      <h3>${needsSetup ? "Falta un paso" : "No se pudo leer"}</h3>
+    const offline = r.error === OFFLINE_TEXT;
+    box.innerHTML = `<div class="panel with-ic ${needsSetup || offline ? "warn" : "bad"}"><div class="panel-ic">${ICONS.alert}</div><div class="panel-body">
+      <h3>${needsSetup ? "Falta un paso" : offline ? "Sin conexión" : "No se pudo leer"}</h3>
       <p>${esc(r.message || r.error)}</p>
       ${needsSetup ? '<div class="btn-row"><button class="btn primary" id="go-tutorial">Ir al tutorial</button></div>'
         : S.retry ? `<div class="btn-row"><button class="btn" id="retry">${ICONS.retry} Reintentar</button></div>` : ""}</div></div>`;
@@ -242,7 +247,7 @@ function renderResults() {
     ${d.back ? '<button class="linkish back" id="back">← Volver</button>' : ""}
     <div class="list-head">${cover}<div>
       <div class="kind">${KIND[d.kind]}</div><h2 title="${esc(title)}">${esc(title)}</h2>${d.subtitle ? `<div class="muted">${esc(d.subtitle)}</div>` : ""}
-      <div class="muted">${esc(meta)} · <span title="${esc(d.folder)}">se guarda en ${esc(d.folder)}</span></div></div></div>
+      <div class="muted">${esc(meta)} · <span title="${esc(d.folder)}">se guarda en ${esc(folderLabel(d.folder))}</span></div></div></div>
     <div id="summary-slot"></div>${notes}
     ${(d.cards || []).length ? `<div class="cards">${d.cards.map(cardHTML).join("")}</div>` : ""}
     ${(d.albums || []).length ? discographyHTML(d.albums) : ""}
@@ -451,7 +456,7 @@ function paintSummary() {
   else {
     const kind = s.failed.length || s.blocked || s.cancelled ? "warn" : "good";
     html = `<div class="panel with-ic ${kind}"><div class="panel-ic">${kind === "good" ? ICONS.check : ICONS.alert}</div><div class="panel-body"><h3>${s.cancelled ? "Descarga cancelada" : s.blocked ? "YouTube te está bloqueando" : s.failed.length ? "Listo, con algunos problemas" : "¡Listo!"}</h3>
-      <p>${plural(k.ok, "canción descargada", "canciones descargadas")} en <b>${esc(s.folder)}</b>.</p>`;
+      <p>${plural(k.ok, "canción descargada", "canciones descargadas")} en <b title="${esc(s.folder)}">${esc(folderLabel(s.folder))}</b>.</p>`;
     if (s.blocked) html += `<p class="muted">Paré para no empeorarlo. Espera un rato (a veces una hora) o cambia de red, y pega el mismo enlace: lo que ya se bajó se salta.</p>`;
     if (s.failed.length) {
       html += `<p>No se pudieron descargar ${s.failed.length}:</p><ul>${s.failed.map(f => `<li><b>${esc(f.artists)} – ${esc(f.title)}</b>: ${esc(f.reason)}</li>`).join("")}</ul>`;
@@ -548,7 +553,19 @@ async function updateYtdlp() {
 }
 
 /* ---------- tutorial ---------- */
+// True inside the Android app (gui/web/android.js sets it): the texts and the buttons that only make sense on a computer change
+const onAndroid = () => !!(window.pywebview && window.pywebview.platform === "android");
+
+// The phone's WebView will not let a page read the clipboard (the browser's permission question does not exist there): the app
+// reads it itself and hands the text over (Platform.clipboardText).
+async function readClipboard() {
+  const native = window.BurdamixAndroid;
+  if (native && typeof native.clipboardText === "function") return String(native.clipboardText() || "");
+  return navigator.clipboard.readText();
+}
+
 function copyText(text) {
+  if (window.BurdamixAndroid && typeof window.BurdamixAndroid.copyText === "function" && window.BurdamixAndroid.copyText(text)) { toast("Copiado."); return; }
   const fallback = () => { const t = document.createElement("textarea"); t.value = text; document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); };
   (navigator.clipboard ? navigator.clipboard.writeText(text).catch(fallback) : Promise.resolve(fallback())).then(() => toast("Copiado."));
 }
@@ -596,7 +613,9 @@ const FAQ = [
   ["¿Por qué no se bajan las intros y los interludios?", "<p>Por defecto se omiten las pistas muy cortas (menos de 50 s, o intro/outro de menos de 95 s). Se puede desactivar en Configuración.</p>"],
   ["Dejó de funcionar de repente", "<p>YouTube cambia cada pocas semanas. En <b>Configuración → Actualizar yt-dlp</b> se baja la versión nueva (hace falta internet). Después cierra y abre el programa.</p>"],
   ["¿Para qué sirve «Completar etiquetas»?", "<p>Para canciones que ya tienes pero que en el reproductor salen sin nombre, sin artista o sin portada. Elige los archivos (o una carpeta), Burdamix busca de qué canción se trata y escribe título, artista, álbum, año, género, número de pista y portada. Antes de escribir te enseña qué va a cambiar; <b>no se puede deshacer</b>.</p>"],
-  ["¿Es seguro?", "<p>Todo se hace en tu computadora. Las claves de tu app de Spotify se guardan en una carpeta privada de tu usuario. Windows puede avisar de «editor desconocido» porque el programa no está firmado: es normal en programas gratuitos.</p>"],
+  ["¿Es seguro?", onAndroid()
+    ? "<p>Todo se hace en tu teléfono. Las claves de tu app de Spotify se guardan en la carpeta privada de la app, que ninguna otra app puede leer. Android puede avisar al instalar fuera de la tienda: es normal en apps gratuitas que no están en Google Play.</p>"
+    : "<p>Todo se hace en tu computadora. Las claves de tu app de Spotify se guardan en una carpeta privada de tu usuario. Windows puede avisar de «editor desconocido» porque el programa no está firmado: es normal en programas gratuitos.</p>"],
 ];
 
 function buildFaq() {
@@ -608,7 +627,8 @@ let saveTimer = null;
 async function loadSettings() {
   const s = await call("get_settings");
   if (s.error) return;
-  $("#set-folder-path").textContent = s.effective_downloads_dir;
+  renderAccentPicker();
+  $("#set-folder-path").textContent = folderLabel(s.effective_downloads_dir); $("#set-folder-path").title = s.effective_downloads_dir;
   $("#set-workers").value = s.workers; $("#set-workers-out").textContent = s.workers;
   $("#set-interludes").checked = s.skip_interludes;
   const sel = $("#set-browser");
@@ -619,6 +639,155 @@ async function loadSettings() {
   showNamingExample();
   const st = await refreshState();
   $("#set-ytdlp").textContent = `yt-dlp ${st.ytdlp || "?"}. YouTube cambia cada pocas semanas: si una descarga falla de repente, actualiza esto.`;
+  refreshDiagnostics();
+  refreshTrash();
+  refreshStorageStatus();
+}
+
+function renderDiagnostics(rep) {
+  if (!rep || !rep.ok) {
+    $("#diag-badge").textContent = "Error";
+    $("#diag-badge").className = "badge bad";
+    $("#diag-summary").textContent = (rep && rep.error) || "No pude inspeccionar el motor de descargas.";
+    return;
+  }
+  const badgeMap = { ok: ["En buen estado", "ok"], warning: ["Con avisos", "warn"], critical: ["Requiere reparación", "bad"] };
+  const [label, cls] = badgeMap[rep.overall] || ["Comprobado", ""];
+  $("#diag-badge").textContent = label;
+  $("#diag-badge").className = "badge " + cls;
+  $("#diag-summary").textContent = rep.summary || "";
+
+  const yt = rep.ytdlp || {}, ejs = rep.ejs || {}, ff = rep.ffmpeg || {}, st = rep.storage || {}, ca = rep.cache || {}, q = rep.queue || {};
+  const runtimes = (rep.js_runtimes || []).map(r => r.name + (r.version ? " " + r.version : "")).join(", ") || "ninguno";
+  const rows = [
+    ["Plataforma", esc(rep.platform || "desconocida")],
+    ["yt-dlp", `${yt.installed ? yt.version : "no instalado"}`],
+    ["yt-dlp-ejs", `${ejs.installed ? ejs.version : "no instalado"}`],
+    ["Runtimes JS", runtimes],
+    ["FFmpeg", ff.ok ? (ff.version || "disponible") : `Error: ${ff.error || "no disponible"}`],
+    ["Espacio libre", st.free_mb !== null && st.free_mb !== undefined ? `${st.free_mb} MB` : "desconocido"],
+    ["Caché yt-dlp / Temp", `${ca.ytdlp_cache_kb ?? 0} KB / ${ca.temp_kb ?? 0} KB`],
+    ["Cola / Circuit breaker", `pendientes: ${q.pending ?? 0} · fallidas: ${q.failed ?? 0} · ${q.circuit_open ? "en pausa por límite (" + (q.circuit_retry_in || 0) + " s)" : "activo"}`],
+  ];
+  const issuesHtml = (rep.issues || []).length
+    ? `<ul class="diag-issues">${rep.issues.map(i => `<li class="${esc(i.severity)}">${esc(i.message)}</li>`).join("")}</ul>`
+    : '<p class="muted small" style="margin-top:8px">Sin incidencias detectadas.</p>';
+  $("#diag-tech").innerHTML = `<dl class="diag-grid">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(String(v))}</dd></div>`).join("")}</dl>${issuesHtml}`;
+}
+
+async function refreshDiagnostics() {
+  const rep = await call("diagnostics_report");
+  renderDiagnostics(rep);
+}
+
+async function runDiagnostics() {
+  const btn = $("#diag-run");
+  if (btn) btn.disabled = true;
+  toast("Analizando motor de descargas…");
+  const rep = await call("diagnostics_report");
+  if (btn) btn.disabled = false;
+  renderDiagnostics(rep);
+}
+
+async function repairDownloads() {
+  const btn = $("#diag-repair");
+  if (btn) btn.disabled = true;
+  const r = await call("diagnostics_repair");
+  if (btn) btn.disabled = false;
+  if (r && r.report) renderDiagnostics(r.report);
+  toast((r && r.message) || (r && r.error) || "Motor reparado.", !(r && r.ok));
+}
+
+async function clearDownloadCache() {
+  const btn = $("#diag-clear-cache");
+  if (btn) btn.disabled = true;
+  const r = await call("diagnostics_clear_cache", "all_caches");
+  if (btn) btn.disabled = false;
+  toast(r && r.ok ? `Caché limpiada (${r.freed_kb || 0} KB). Tus canciones y listas no se han tocado.` : (r.error || "No pude limpiar la caché."), !(r && r.ok));
+  refreshDiagnostics();
+}
+
+async function checkDownloadUpdates() {
+  const btn = $("#diag-check-updates");
+  if (btn) btn.disabled = true;
+  const r = await call("diagnostics_check_updates");
+  if (btn) btn.disabled = false;
+  if (!r || !r.ok) return toast((r && r.error) || "No pude comprobar actualizaciones.", true);
+  toast(r.advice || "Comprobación completada.");
+  if (r.ytdlp) {
+    $("#diag-details").open = true;
+    const info = `<p class="muted small" style="margin-top:8px">PyPI → yt-dlp: actual ${esc(r.ytdlp.current)} · última ${esc(r.ytdlp.latest)} · yt-dlp-ejs: actual ${esc(r.ejs.current)} · última ${esc(r.ejs.latest)}</p>`;
+    const prev = $("#diag-tech").innerHTML;
+    if (!prev.includes("PyPI →")) $("#diag-tech").innerHTML = prev + info;
+  }
+}
+
+async function refreshTrash() {
+  const card = $("#trash-card");
+  if (!card) return;
+  const r = await call("trash_list");
+  if (!r || (!r.supported && !(r.items && r.items.length))) {
+    card.classList.add("hidden");
+    return;
+  }
+  const items = r.items || [];
+  card.classList.toggle("hidden", !onAndroid() && !items.length);
+  $("#trash-count").textContent = plural(items.length, "elemento", "elementos");
+  $("#trash-restore").disabled = !items.length;
+  $("#trash-empty").disabled = !items.length;
+}
+
+async function restoreTrash() {
+  const r = await call("trash_restore", null);
+  toast(r && r.restored ? `${plural(r.restored, "canción restaurada", "canciones restauradas")}.` : (r.error || "Nada que restaurar."), !(r && r.ok));
+  refreshTrash();
+  if (typeof Player !== "undefined") Player.refresh();
+}
+
+async function emptyTrash() {
+  const ok = await confirmDialog({
+    title: "¿Vaciar la Papelera de Burdamix?",
+    text: "Los archivos eliminados de la papelera se borrarán de forma permanente.",
+    ok: "Vaciar papelera",
+    danger: true,
+  });
+  if (!ok) return;
+  const r = await call("trash_empty");
+  toast(r && r.ok ? `Papelera vaciada (${r.removed || 0}).` : "No pude vaciar la papelera.", !(r && r.ok));
+  refreshTrash();
+}
+
+function refreshStorageStatus() {
+  const card = $("#storage-card"), host = window.BurdamixAndroid;
+  if (!card || !host || typeof host.storageStatus !== "function") {
+    if (card) card.classList.add("hidden");
+    return;
+  }
+  try {
+    const st = JSON.parse(host.storageStatus() || "{}");
+    const n = st.legacyCount || 0;
+    card.classList.toggle("hidden", n <= 0);
+    if (n > 0) {
+      $("#storage-badge").textContent = `${n} por migrar`;
+      $("#storage-summary").textContent = `Tienes ${plural(n, "canción", "canciones")} en la carpeta privada anterior. Mígralas a Música/Burdamix para que sobrevivan si desinstalas la app.`;
+    }
+  } catch (e) {
+    card.classList.add("hidden");
+  }
+}
+
+function migrateStorage() {
+  const host = window.BurdamixAndroid;
+  if (!host || typeof host.storageMigrate !== "function") return;
+  toast("Migrando canciones a Música/Burdamix…");
+  try {
+    const res = JSON.parse(host.storageMigrate() || "{}");
+    toast(`Migración: ${res.migrated || 0} movidas, ${res.skipped || 0} ya estaban, ${res.failed || 0} errores.`, (res.failed || 0) > 0);
+    refreshStorageStatus();
+    if (typeof Player !== "undefined") Player.refresh();
+  } catch (e) {
+    toast("No pude migrar las canciones.", true);
+  }
 }
 
 const NAMING_EXAMPLES = { artist_title: "The Weeknd - Blinding Lights.mp3", title_artist: "Blinding Lights - The Weeknd.mp3", title: "Blinding Lights.mp3" };
@@ -687,6 +856,46 @@ function demoApi() {
     login_spotify: async () => { setTimeout(() => { cfg.logged_in = true; }, 1500); return { ok: true }; },
     get_login_state: async () => (cfg.logged_in ? { state: "ok", message: "Demo" } : { state: "waiting", message: "" }),
     update_ytdlp: async () => ({ ok: true, message: "Ya tienes la versión más nueva de yt-dlp." }),
+    diagnostics_report: async () => ({
+      ok: true, overall: "ok", summary: "El motor de descargas está en buen estado y listo para usar.",
+      platform: "demo", busy: false,
+      ytdlp: { installed: true, version: "2026.11.23" },
+      ejs: { installed: true, version: "0.8.0" },
+      js_runtimes: [{ name: "node", path: "node" }],
+      ffmpeg: { ok: true, version: "ffmpeg 9.0" },
+      storage: { downloads_dir: "C:\\Users\\Tú\\Music\\Burdamix", downloads_writable: true, free_mb: 12480 },
+      cache: { ytdlp_cache_kb: 128.4, temp_kb: 0 },
+      queue: { pending: 0, active: 0, done: 12, failed: 0, circuit_open: false },
+      issues: [],
+    }),
+    diagnostics_clear_cache: async scope => ({ ok: true, scope, freed_kb: 128.4 }),
+    diagnostics_repair: async () => ({
+      ok: true,
+      message: "Motor de descargas reparado. Tus canciones, playlists y cola pendiente siguen intactas.",
+      report: {
+        ok: true, overall: "ok", summary: "El motor de descargas está en buen estado y listo para usar.",
+        platform: "demo", busy: false,
+        ytdlp: { installed: true, version: "2026.11.23" }, ejs: { installed: true, version: "0.8.0" },
+        js_runtimes: [{ name: "node", path: "node" }], ffmpeg: { ok: true, version: "ffmpeg 9.0" },
+        storage: { downloads_dir: "C:\\Users\\Tú\\Music\\Burdamix", downloads_writable: true, free_mb: 12480 },
+        cache: { ytdlp_cache_kb: 0, temp_kb: 0 },
+        queue: { pending: 0, active: 0, done: 12, failed: 0, circuit_open: false },
+        issues: [],
+      },
+    }),
+    diagnostics_check_updates: async () => ({
+      ok: true, platform: "demo",
+      ytdlp: { current: "2026.11.23", latest: "2026.11.23", update_available: false },
+      ejs: { current: "0.8.0", latest: "0.8.0", update_available: false },
+      advice: "Todos los componentes verificables están al día.",
+    }),
+    trash_list: async () => ({ supported: false, items: [] }),
+    trash_restore: async () => ({ ok: true, restored: 0, failed: 0 }),
+    trash_empty: async () => ({ ok: true, removed: 0 }),
+    tags_pause: async () => ({ ok: true, paused: true }),
+    tags_resume: async () => ({ ok: true, paused: false }),
+    tags_status: async () => ({ busy: false, paused: false }),
+    tags_pending: async () => null,
     ...demoTagsApi(art),
     ...demoPlayerApi(art),
   };
@@ -722,8 +931,11 @@ function init() {
 
   $("#composer").onsubmit = ev => { ev.preventDefault(); submitLink(); };
   $("#paste").onclick = async () => {
-    try { $("#link").value = (await navigator.clipboard.readText()).trim(); submitLink(); }
-    catch (e) { $("#link").focus(); toast("Pulsa Ctrl+V dentro del cuadro para pegar."); }
+    let text = "";
+    try { text = (await readClipboard()).trim(); }
+    catch (e) { $("#link").focus(); toast(matchMedia("(pointer: coarse)").matches ? "No pude leer el portapapeles. Mantén pulsado en el cuadro y elige Pegar." : "Pulsa Ctrl+V dentro del cuadro para pegar."); return; }
+    if (!text) { $("#link").focus(); toast("El portapapeles está vacío: copia primero un enlace."); return; }
+    $("#link").value = text; submitLink();
   };
   $("#link").addEventListener("paste", ev => {
     const text = ((ev.clipboardData || window.clipboardData).getData("text") || "").trim();
@@ -745,18 +957,31 @@ function init() {
   $("#creds").onsubmit = saveCreds;
   $("#do-login").onclick = doLogin;
 
-  $("#set-folder-open").onclick = () => call("open_folder");
+  $("#set-folder-open").onclick = async () => {
+    const opened = await call("open_folder");
+    if (opened === false && onAndroid()) {
+      const ask = window.BurdamixAndroid && window.BurdamixAndroid.requestStorageAccess;
+      toast("Tus canciones están dentro de la app y Android no deja abrir esa carpeta.", false, ask ? { label: "Mover a Música", run: () => window.BurdamixAndroid.requestStorageAccess() } : undefined);
+    }
+  };
   $("#set-folder-change").onclick = async () => {
     const chosen = await call("choose_folder");
     if (!chosen) return;
     const r = await call("save_settings", { downloads_dir: chosen });
-    if (r.ok) { $("#set-folder-path").textContent = r.effective_downloads_dir; toast("Carpeta cambiada."); }
+    if (r.ok) { $("#set-folder-path").textContent = folderLabel(r.effective_downloads_dir); $("#set-folder-path").title = r.effective_downloads_dir; toast("Carpeta cambiada."); }
   };
   $("#set-workers").oninput = () => { $("#set-workers-out").textContent = $("#set-workers").value; saveSettingsSoon(); };
   $("#set-interludes").onchange = saveSettingsSoon;
   $("#set-browser").onchange = saveSettingsSoon;
   $("#set-naming").onchange = () => { showNamingExample(); saveSettingsSoon(); };
   $("#set-update").onclick = updateYtdlp;
+  $("#diag-run").onclick = runDiagnostics;
+  $("#diag-repair").onclick = repairDownloads;
+  $("#diag-clear-cache").onclick = clearDownloadCache;
+  $("#diag-check-updates").onclick = checkDownloadUpdates;
+  $("#trash-restore").onclick = restoreTrash;
+  $("#trash-empty").onclick = emptyTrash;
+  $("#storage-migrate").onclick = migrateStorage;
 
   buildFaq();
   initTags();

@@ -1,8 +1,10 @@
-"""The songs the window can play: what is in the downloads folder, and a tiny local server that hands them to the page.
+"""The songs the window can play: what is in the downloads folder, a persistent SQLite+FTS5 index,
+and a local HTTP server that hands audio and cached cover thumbnails to the page.
 
-The window is a file:// page, so the browser treats every audio it loads as coming from another origin and silences it
-as soon as the equalizer touches it. The server therefore answers with `Access-Control-Allow-Origin: *`. A random token
-in every address and a list of only the scanned files keep the rest of the disk (and other local pages) out."""
+The window is a file:// or appassets page, so the browser treats every audio it loads as coming from another origin
+and silences it as soon as the equalizer touches it. The server therefore answers with `Access-Control-Allow-Origin: *`.
+A random token in every address and a list of only the scanned files keep the rest of the disk out."""
+from collections import OrderedDict
 import hashlib
 import io
 import mimetypes
@@ -14,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PIL import Image, UnidentifiedImageError
 
+import library_index
 import tagwriter
 from exceptions import MetadataError, UnsupportedAudioFormat
 from pathutils import long_path
@@ -21,6 +24,7 @@ from pathutils import long_path
 CHUNK = 64 * 1024
 COVER_SIZE = 320
 COVERS_KEPT = 200
+DISK_COVERS_MAX_BYTES = 40 * 1024 * 1024
 MIME = {".mp3": "audio/mpeg", ".flac": "audio/flac", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg"}
 RANGE = re.compile(r"bytes=(\d*)-(\d*)$")
 
@@ -35,7 +39,11 @@ def _place(root, path):
     """Where a file is in the downloads folder, as the downloader lays it out: albums/<album>/, playlists/<playlist>/, liked/ and
     tracks/. Only a way of grouping: `kind` says which sort of place, `group` the name of the album or playlist (else empty).
     A file straight into albums/ or playlists/ belongs to no album or playlist."""
-    parts = os.path.relpath(path, root).split(os.sep)
+    try:
+        rel = os.path.relpath(path, root)
+    except ValueError:
+        return {"kind": "other", "group": ""}
+    parts = rel.split(os.sep)
     first = parts[0].casefold()
     if first in ("albums", "playlists") and len(parts) >= 3:
         return {"kind": "album" if first == "albums" else "playlist", "group": parts[1]}
@@ -47,85 +55,168 @@ def _place(root, path):
 
 
 class Library:
-    def __init__(self):
+    def __init__(self, index_path=None):
         self._paths = {}
-        self._known = {}     # path -> ((mtime, size), track): files that did not change are not read again (swapped whole by each scan)
+        self._by_id = {}
+        self._known = {}     # path -> ((mtime_ns, size), track)
         self._listing = []   # what the last scan found
         self._forgotten = set()
         self._lock = threading.Lock()
+        self._index_path = index_path
+        self._index = library_index.LibraryIndex(index_path) if index_path else None
+        self._last_root = None
 
     @staticmethod
     def _id(path):
         return hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
-    def scan(self, folder):
-        """Every playable file under `folder` as a dict for the window; remembers which paths may be served."""
+    def quick_listing(self, folder):
+        """Return persisted tracks from SQLite immediately before a full filesystem walk completes."""
+        if not self._index:
+            return self.listing()
+        known = self._index.load_known(folder)
+        if not known:
+            return []
+        found = []
+        for path, (_, track) in known.items():
+            found.append(dict(track))
+        found.sort(key=lambda t: (t["artist"].casefold(), t["title"].casefold()))
+        with self._lock:
+            self._last_root = folder
+            if not self._known:
+                self._known = known
+            if not self._listing:
+                self._paths = {t["id"]: t["path"] for t in found}
+                self._by_id = {t["id"]: t for t in found}
+                self._listing = found
+        return found
+
+    def scan(self, folder, extra_folders=()):
+        """Every playable file under `folder` (and `extra_folders`) as a dict for the window; remembers which paths may be served."""
         found = []
         with self._lock:
+            if self._index and not self._known:
+                self._known = self._index.load_known(folder)
             known = self._known
             self._forgotten = set()          # what is deleted while this scan runs must not come back from it
         fresh = {}
-        for root, _, names in os.walk(folder):
-            for name in names:
-                path = os.path.join(root, name)
-                if not tagwriter.is_supported(path):
-                    continue
-                try:
-                    stat = os.stat(long_path(path))
-                except OSError:
-                    continue
-                stamp = (stat.st_mtime, stat.st_size)
-                kept = known.get(path)
-                if kept and kept[0] == stamp:
-                    fresh[path] = kept
-                    found.append({**kept[1], **_place(folder, path)})
-                    continue
-                title, artist, album, duration, cover, complete, number, disc = *_from_file_name(path), "", 0, False, False, 0, 0
-                try:
-                    tags = tagwriter.read_tags(path)
-                    title, artist, album = tags.title or title, tags.artist or artist, tags.album
-                    duration, cover, complete = int(round(tags.duration)), tags.has_cover, tagwriter.is_complete(tags)
-                    number, disc = tags.track, tags.disc
-                except (MetadataError, UnsupportedAudioFormat):
-                    pass
-                track = {"id": self._id(path), "path": path, "title": title, "artist": artist, "album": album,
-                         "duration": duration, "cover": cover, "complete": complete, "number": number, "disc": disc, "added": stat.st_mtime}
-                fresh[path] = (stamp, track)
-                found.append({**track, **_place(folder, path)})
+        roots = [folder] + [f for f in (extra_folders or ()) if f and os.path.normcase(os.path.abspath(f)) != os.path.normcase(os.path.abspath(folder))]
+        seen_paths = set()
+
+        for scan_root in roots:
+            if not os.path.isdir(scan_root):
+                continue
+            for root, _, names in os.walk(scan_root):
+                for name in names:
+                    path = os.path.join(root, name)
+                    if path in seen_paths or not tagwriter.is_supported(path):
+                        continue
+                    seen_paths.add(path)
+                    try:
+                        stat = os.stat(long_path(path))
+                    except OSError:
+                        continue
+                    mtime_ns = getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000))
+                    stamp = (mtime_ns, stat.st_size)
+                    place = _place(scan_root, path)
+                    kept = known.get(path)
+                    if kept and kept[0] == stamp:
+                        track_copy = {**kept[1], **place}
+                        fresh[path] = (stamp, track_copy)
+                        found.append(track_copy)
+                        continue
+                    title, artist, album, duration, cover, complete, number, disc = *_from_file_name(path), "", 0, False, False, 0, 0
+                    try:
+                        tags = tagwriter.read_tags(path)
+                        title, artist, album = tags.title or title, tags.artist or artist, tags.album
+                        duration, cover, complete = int(round(tags.duration)), tags.has_cover, tagwriter.is_complete(tags)
+                        number, disc = tags.track, tags.disc
+                    except (MetadataError, UnsupportedAudioFormat):
+                        pass
+                    track = {
+                        "id": self._id(path), "path": path, "title": title, "artist": artist, "album": album,
+                        "duration": duration, "cover": cover, "complete": complete, "number": number, "disc": disc,
+                        "added": stat.st_mtime, **place,
+                    }
+                    fresh[path] = (stamp, track)
+                    found.append(track)
+
         found.sort(key=lambda t: (t["artist"].casefold(), t["title"].casefold()))
         with self._lock:
-            found = [t for t in found if t["path"] not in self._forgotten]
+            forgotten_snapshot = set(self._forgotten)
+            found = [t for t in found if t["path"] not in forgotten_snapshot]
+            fresh = {p: v for p, v in fresh.items() if p not in forgotten_snapshot}
             self._paths = {t["id"]: t["path"] for t in found}
+            self._by_id = {t["id"]: t for t in found}
             self._known = fresh
             self._listing = found
+            self._last_root = folder
+        if self._index is not None:
+            self._index.sync(folder, list(fresh.values()), forgotten_snapshot)
         return found
+
+    def query(self, q="", kind="", group_name="", sort="artist", offset=0, limit=200):
+        """Indexed search/pagination when SQLite index is active, with safe in-memory fallback."""
+        if self._index is not None and self._last_root:
+            return self._index.query(self._last_root, q=q, kind=kind, group_name=group_name, sort=sort, offset=offset, limit=limit)
+        items = self.listing()
+        if kind:
+            items = [t for t in items if t.get("kind") == kind]
+        if group_name:
+            items = [t for t in items if t.get("group") == group_name]
+        ql = (q or "").strip().lower()
+        if ql:
+            items = [t for t in items if ql in f"{t.get('title', '')} {t.get('artist', '')} {t.get('album', '')}".lower()]
+        if sort == "title":
+            items.sort(key=lambda t: t["title"].casefold())
+        elif sort == "recent":
+            items.sort(key=lambda t: -t["added"])
+        elif sort == "artist":
+            items.sort(key=lambda t: ((not t["artist"]), t["artist"].casefold(), t["title"].casefold()))
+        total = len(items)
+        return total, items[max(0, offset):max(0, offset) + max(1, limit)]
 
     def listing(self):
         """The songs of the last scan (a copy of the list)."""
         with self._lock:
             return list(self._listing)
 
+    def get_track(self, track_id):
+        """O(1) lookup by track id."""
+        with self._lock:
+            return self._by_id.get(track_id)
+
     def forget(self, path):
         """A file that was deleted: it is no longer served nor remembered."""
         with self._lock:
             self._forgotten.add(path)
-            self._paths = {k: v for k, v in self._paths.items() if v != path}
+            gone_ids = [k for k, v in self._paths.items() if v == path]
+            for k in gone_ids:
+                self._paths.pop(k, None)
+                self._by_id.pop(k, None)
             self._known.pop(path, None)
             self._listing = [t for t in self._listing if t["path"] != path]
+        if self._index is not None:
+            self._index.remove_path(path)
 
     def path_of(self, track_id):
         with self._lock:
             return self._paths.get(track_id)
 
+    def close(self):
+        if self._index is not None:
+            self._index.close()
+
 
 class MediaServer:
     """Serves /audio/<token>/<id> (with byte ranges, so the progress bar can jump) and /cover/<token>/<id>."""
 
-    def __init__(self, library):
+    def __init__(self, library, cover_cache_dir=None):
         self._library = library
         self.token = secrets.token_urlsafe(16)
-        self._covers = {}
+        self._covers = OrderedDict()
         self._covers_lock = threading.Lock()
+        self._cover_cache_dir = cover_cache_dir
         self._server = None
         self._start_lock = threading.Lock()
         self.port = 0
@@ -247,14 +338,63 @@ class MediaServer:
         if not head:
             request.wfile.write(jpeg)
 
+    def _disk_cache_path(self, path, mtime):
+        if not self._cover_cache_dir:
+            return None
+        digest = hashlib.sha1(f"{os.path.normcase(os.path.abspath(path))}|{mtime}".encode("utf-8", "surrogatepass")).hexdigest()[:20]
+        return os.path.join(self._cover_cache_dir, f"{digest}.jpg")
+
+    def _prune_disk_cache(self):
+        if not self._cover_cache_dir or not os.path.isdir(self._cover_cache_dir):
+            return
+        try:
+            entries = []
+            total = 0
+            for name in os.listdir(self._cover_cache_dir):
+                full = os.path.join(self._cover_cache_dir, name)
+                if not os.path.isfile(full):
+                    continue
+                st = os.stat(full)
+                total += st.st_size
+                entries.append((st.st_mtime, st.st_size, full))
+            if total <= DISK_COVERS_MAX_BYTES:
+                return
+            entries.sort(key=lambda e: e[0])
+            for _, size, full in entries:
+                if total <= int(DISK_COVERS_MAX_BYTES * 0.8):
+                    break
+                try:
+                    os.remove(full)
+                    total -= size
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
     def _small_cover(self, path):
         try:
-            key = (path, os.path.getmtime(long_path(path)))   # a new cover (Completar etiquetas) is a new version of the file
+            mtime = os.path.getmtime(long_path(path))
+            key = (path, mtime)   # a new cover (Completar etiquetas) is a new version of the file
         except OSError:
             return None
         with self._covers_lock:
             if key in self._covers:
+                self._covers.move_to_end(key)
                 return self._covers[key]
+
+        disk_path = self._disk_cache_path(path, mtime)
+        if disk_path and os.path.isfile(disk_path):
+            try:
+                with open(disk_path, "rb") as f:
+                    jpeg = f.read()
+                with self._covers_lock:
+                    if len(self._covers) >= COVERS_KEPT:
+                        self._covers.popitem(last=False)
+                    self._covers[key] = jpeg
+                return jpeg
+            except OSError:
+                pass
+
         jpeg = None
         data = tagwriter.read_cover(path)
         if data:
@@ -268,8 +408,17 @@ class MediaServer:
                 jpeg = out.getvalue()
             except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
                 jpeg = None
+        if jpeg and disk_path:
+            try:
+                os.makedirs(self._cover_cache_dir, exist_ok=True)
+                with open(disk_path + ".tmp", "wb") as f:
+                    f.write(jpeg)
+                os.replace(disk_path + ".tmp", disk_path)
+                self._prune_disk_cache()
+            except OSError:
+                pass
         with self._covers_lock:
             if len(self._covers) >= COVERS_KEPT:
-                self._covers.pop(next(iter(self._covers)))
+                self._covers.popitem(last=False)
             self._covers[key] = jpeg
         return jpeg
