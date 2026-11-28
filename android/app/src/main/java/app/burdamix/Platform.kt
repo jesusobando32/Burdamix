@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -46,6 +47,33 @@ object Platform {
         true
     } catch (error: Exception) {
         false
+    }
+
+    /** Whether Android lets Burdamix run unrestricted in the background (avoids OEM freezes during downloads). */
+    @JvmStatic
+    fun isIgnoringBatteryOptimizations(): Boolean = try {
+        context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Opens the system prompt/settings to allow unrestricted battery usage for Burdamix. */
+    @JvmStatic
+    fun openBatterySettings(): Boolean {
+        val candidates = listOf(
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")),
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+        )
+        for (intent in candidates) {
+            try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            } catch (_: Exception) {
+                continue
+            }
+        }
+        return false
     }
 
     /**

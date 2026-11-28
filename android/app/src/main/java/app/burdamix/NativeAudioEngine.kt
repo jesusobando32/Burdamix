@@ -2,6 +2,7 @@ package app.burdamix
 
 import android.content.Context
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -20,19 +21,21 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
  * Single source of truth for Android audio playback built on Media3 ExoPlayer.
- * Lives inside [PlaybackService] so playback survives WebView throttling, screen off,
- * rotation, and Activity recreation without unexpected cuts.
+ * Supports persistent MediaLibraryService playback, gapless next-item pre-queueing
+ * (when crossfade == 0), 10-band Equalizer, and optional EBU R128 loudness normalization.
  */
 class NativeAudioEngine(
     private val context: Context,
     private val onStateChanged: (JSONObject) -> Unit,
     private val onTrackChanged: (NativeTrack?) -> Unit,
     private val onActivePlayerChanged: ((Player) -> Unit)? = null,
+    private val onTrackMetadataUpdated: (() -> Unit)? = null,
 ) {
     data class NativeTrack(
         val id: String,
@@ -50,6 +53,7 @@ class NativeAudioEngine(
     private var primary: ExoPlayer = createPlayer()
     private var secondary: ExoPlayer? = null
     private var equalizer: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var eqSessionId = C.AUDIO_SESSION_ID_UNSET
 
     private val queue = mutableListOf<NativeTrack>()
@@ -62,6 +66,11 @@ class NativeAudioEngine(
     private var crossfadeSec = 0
     private var eqOn = true
     private var eqBands = FloatArray(10) { 0f }
+
+    private var normalizeOn = false
+    private var normalizeGainDb = 0f
+    private var likedCurrent = false
+    private var gaplessNextPos: Int? = null
 
     private var userPauseRequested = false
     private var crossfading = false
@@ -168,16 +177,37 @@ class NativeAudioEngine(
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
-            .build()
+            .build().apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
     }
 
     private fun attachListener(player: ExoPlayer) {
         player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (player !== primary) return
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    val targetPos = gaplessNextPos
+                    if (targetPos != null && targetPos in queue.indices && queue[targetPos].id == mediaItem?.mediaId) {
+                        pos = targetPos
+                        gaplessNextPos = null
+                        normalizeGainDb = 0f
+                        applyVolume()
+                        applyNormalizationGain()
+                        logEvent("gapless_auto", queue[pos].id)
+                        syncGaplessNext()
+                        onTrackChanged(currentTrack())
+                        onTrackMetadataUpdated?.invoke()
+                        emitState()
+                    }
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (player !== primary) return
                 when (playbackState) {
                     Player.STATE_READY -> {
-                        ensureEqualizer(player.audioSessionId)
+                        ensureAudioEffects(player.audioSessionId)
                         emitState()
                     }
                     Player.STATE_ENDED -> {
@@ -199,7 +229,6 @@ class NativeAudioEngine(
                 } else {
                     main.removeCallbacks(progressTick)
                     if (!userPauseRequested && !trackTransitionInFlight && player.playbackState == Player.STATE_READY && !player.playWhenReady) {
-                        // External audio focus loss / headset unplug / system interruption
                         logEvent("paused_external", "reason=${player.playbackSuppressionReason}")
                     }
                 }
@@ -207,7 +236,7 @@ class NativeAudioEngine(
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (player === primary) ensureEqualizer(audioSessionId)
+                if (player === primary) ensureAudioEffects(audioSessionId)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -227,6 +256,36 @@ class NativeAudioEngine(
 
     fun currentTrack(): NativeTrack? = queue.getOrNull(pos)
 
+    fun isLiked(): Boolean = likedCurrent
+
+    fun setLiked(liked: Boolean) {
+        main.post {
+            likedCurrent = liked
+            onTrackMetadataUpdated?.invoke()
+            emitState()
+        }
+    }
+
+    fun isShuffleEnabled(): Boolean = shuffleEnabled
+
+    fun toggleShuffle(): Boolean {
+        shuffleEnabled = !shuffleEnabled
+        syncGaplessNext()
+        onTrackMetadataUpdated?.invoke()
+        emitState()
+        return shuffleEnabled
+    }
+
+    fun setNormalization(enabled: Boolean, gainDb: Float) {
+        main.post {
+            normalizeOn = enabled
+            normalizeGainDb = gainDb.coerceIn(-12f, 6f)
+            applyVolume()
+            applyNormalizationGain()
+            emitState()
+        }
+    }
+
     fun loadQueue(tracks: List<NativeTrack>, startIndex: Int, autoPlay: Boolean, startPositionMs: Long = 0L, shuffle: Boolean = false, repeat: String = "off") {
         main.post {
             cancelCrossfade()
@@ -235,11 +294,14 @@ class NativeAudioEngine(
             shuffleEnabled = shuffle
             repeatMode = if (repeat in listOf("off", "all", "one")) repeat else "off"
             pos = if (queue.isEmpty()) -1 else startIndex.coerceIn(0, queue.lastIndex)
+            normalizeGainDb = 0f
             val track = currentTrack()
             if (track == null) {
+                gaplessNextPos = null
                 primary.stop()
                 primary.clearMediaItems()
                 onTrackChanged(null)
+                onTrackMetadataUpdated?.invoke()
                 emitState()
                 return@post
             }
@@ -252,6 +314,7 @@ class NativeAudioEngine(
             queue.clear()
             queue.addAll(tracks)
             pos = if (queue.isEmpty()) -1 else newPos.coerceIn(0, queue.lastIndex)
+            syncGaplessNext()
             emitState()
         }
     }
@@ -260,6 +323,7 @@ class NativeAudioEngine(
         main.post {
             val target = queue.getOrNull(index) ?: return@post
             pos = index
+            normalizeGainDb = 0f
             prepareAndStart(target, autoPlay = true, startPositionMs = 0L, fadeSeconds = fadeSeconds)
         }
     }
@@ -318,6 +382,7 @@ class NativeAudioEngine(
             }
             val prevPos = if (pos <= 0) queue.lastIndex else pos - 1
             pos = prevPos
+            normalizeGainDb = 0f
             val track = currentTrack() ?: return@post
             prepareAndStart(track, autoPlay = true, startPositionMs = 0L, fadeSeconds = 0)
         }
@@ -326,6 +391,7 @@ class NativeAudioEngine(
     fun setRepeat(mode: String) {
         main.post {
             repeatMode = if (mode in listOf("off", "all", "one")) mode else "off"
+            syncGaplessNext()
             emitState()
         }
     }
@@ -333,6 +399,8 @@ class NativeAudioEngine(
     fun setShuffle(enabled: Boolean) {
         main.post {
             shuffleEnabled = enabled
+            syncGaplessNext()
+            onTrackMetadataUpdated?.invoke()
             emitState()
         }
     }
@@ -350,6 +418,7 @@ class NativeAudioEngine(
     fun setCrossfade(seconds: Int) {
         main.post {
             crossfadeSec = seconds.coerceIn(0, 12)
+            syncGaplessNext()
             emitState()
         }
     }
@@ -371,6 +440,7 @@ class NativeAudioEngine(
             val cur = currentTrack()
             if (cur != null && cur.id in ids) {
                 cancelCrossfade()
+                gaplessNextPos = null
                 userPauseRequested = true
                 primary.stop()
                 primary.clearMediaItems()
@@ -399,6 +469,9 @@ class NativeAudioEngine(
             put("durationMs", if (dur > 0L) dur else (track?.durationSec ?: 0) * 1000L)
             put("shuffle", shuffleEnabled)
             put("repeat", repeatMode)
+            put("liked", likedCurrent)
+            put("normalizeOn", normalizeOn)
+            put("gaplessReady", gaplessNextPos != null)
             put("volume", volume.toDouble())
             put("muted", muted)
             put("crossfade", crossfadeSec)
@@ -414,6 +487,8 @@ class NativeAudioEngine(
         put("currentId", currentTrack()?.id ?: "")
         put("audioSessionId", primary.audioSessionId)
         put("equalizerActive", equalizer != null && eqOn)
+        put("normalizeOn", normalizeOn)
+        put("gaplessReady", gaplessNextPos != null)
         val arr = JSONArray()
         recentEvents.forEach { arr.put(it) }
         put("events", arr)
@@ -423,7 +498,9 @@ class NativeAudioEngine(
         main.removeCallbacks(progressTick)
         cancelCrossfade()
         runCatching { equalizer?.release() }
+        runCatching { loudnessEnhancer?.release() }
         equalizer = null
+        loudnessEnhancer = null
         primary.release()
         secondary?.release()
         secondary = null
@@ -431,30 +508,67 @@ class NativeAudioEngine(
 
     // --- internal ---
 
+    private fun buildMediaItem(track: NativeTrack): MediaItem? {
+        val file = File(track.path)
+        if (!file.isFile) return null
+        val builder = MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(Uri.fromFile(file))
+        val metaBuilder = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.album)
+        if (track.coverUrl.isNotBlank()) {
+            metaBuilder.setArtworkUri(Uri.parse(track.coverUrl))
+        }
+        return builder.setMediaMetadata(metaBuilder.build()).build()
+    }
+
+    private fun nextPosForGapless(): Int? {
+        if (crossfadeSec > 0 || repeatMode == "one" || queue.isEmpty() || pos < 0) return null
+        val candidate = pos + 1
+        return when {
+            candidate < queue.size -> candidate
+            repeatMode == "all" && queue.size > 1 -> 0
+            else -> null
+        }
+    }
+
+    /** Pre-queue the immediate next track into ExoPlayer so crossfade=0 transitions are true gapless. */
+    private fun syncGaplessNext() {
+        if (crossfading || primary.mediaItemCount == 0) {
+            gaplessNextPos = null
+            return
+        }
+        val curIdx = primary.currentMediaItemIndex.coerceAtLeast(0)
+        if (primary.mediaItemCount > curIdx + 1) {
+            primary.removeMediaItems(curIdx + 1, primary.mediaItemCount)
+        }
+        val np = nextPosForGapless()
+        val nextTrack = np?.let { queue.getOrNull(it) }
+        val nextItem = nextTrack?.let { buildMediaItem(it) }
+        if (nextItem != null) {
+            primary.addMediaItem(nextItem)
+            gaplessNextPos = np
+        } else {
+            gaplessNextPos = null
+        }
+    }
+
     private fun prepareAndStart(track: NativeTrack, autoPlay: Boolean, startPositionMs: Long, fadeSeconds: Int) {
         trackTransitionInFlight = true
-        val file = File(track.path)
-        if (!file.isFile) {
+        val item = buildMediaItem(track)
+        if (item == null) {
             trackTransitionInFlight = false
             unexpectedStops++
             logEvent("missing_file", track.id)
             if (hasNext()) advance(auto = true, skipBroken = true)
             return
         }
-        val item = MediaItem.Builder()
-            .setMediaId(track.id)
-            .setUri(Uri.fromFile(file))
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(track.title)
-                    .setArtist(track.artist)
-                    .setAlbumTitle(track.album)
-                    .build()
-            )
-            .build()
 
         val canCrossfade = autoPlay && fadeSeconds > 0 && primary.isPlaying && startPositionMs == 0L
         if (canCrossfade) {
+            gaplessNextPos = null
             val sec = secondary ?: createPlayer().also { attachListener(it); secondary = it }
             cancelCrossfade(stopSecondary = false)
             sec.setMediaItem(item)
@@ -474,10 +588,12 @@ class NativeAudioEngine(
             userPauseRequested = !autoPlay
             primary.playWhenReady = autoPlay
             if (autoPlay) primary.play() else primary.pause()
+            syncGaplessNext()
         }
 
         trackTransitionInFlight = false
         onTrackChanged(track)
+        onTrackMetadataUpdated?.invoke()
         emitState()
         logEvent("track_start", track.id)
     }
@@ -494,7 +610,8 @@ class NativeAudioEngine(
         primary = sec
         secondary = old
         primary.volume = effectiveVolume()
-        ensureEqualizer(primary.audioSessionId)
+        ensureAudioEffects(primary.audioSessionId)
+        syncGaplessNext()
         onActivePlayerChanged?.invoke(sessionPlayer())
         emitState()
     }
@@ -549,12 +666,21 @@ class NativeAudioEngine(
             nextPos = 0
         }
         pos = nextPos
+        normalizeGainDb = 0f
         val nextTrack = currentTrack() ?: return
         val fade = if (auto && !skipBroken) crossfadeSec else 0
         prepareAndStart(nextTrack, autoPlay = true, startPositionMs = 0L, fadeSeconds = fade)
     }
 
-    private fun effectiveVolume(): Float = if (muted) 0f else (volume * volume * fadeScalar).coerceIn(0f, 1f)
+    private fun effectiveVolume(): Float {
+        if (muted) return 0f
+        var base = volume * volume * fadeScalar
+        if (normalizeOn && normalizeGainDb < 0f) {
+            val scale = 10.0.pow(normalizeGainDb / 20.0).toFloat()
+            base *= scale
+        }
+        return base.coerceIn(0f, 1f)
+    }
 
     private fun applyVolume() {
         if (!crossfading) {
@@ -562,14 +688,17 @@ class NativeAudioEngine(
         }
     }
 
-    private fun ensureEqualizer(sessionId: Int) {
+    private fun ensureAudioEffects(sessionId: Int) {
         if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
-        if (sessionId == eqSessionId && equalizer != null) {
+        if (sessionId == eqSessionId && equalizer != null && loudnessEnhancer != null) {
             applyEqualizer()
+            applyNormalizationGain()
             return
         }
         runCatching { equalizer?.release() }
+        runCatching { loudnessEnhancer?.release() }
         equalizer = null
+        loudnessEnhancer = null
         eqSessionId = sessionId
         runCatching {
             Equalizer(0, sessionId).also { eq ->
@@ -578,6 +707,27 @@ class NativeAudioEngine(
             }
         }.onFailure { err ->
             Log.w("BurdamixPlayer", "Device Equalizer unavailable: ${err.message}")
+        }
+        runCatching {
+            LoudnessEnhancer(sessionId).also { le ->
+                loudnessEnhancer = le
+                applyNormalizationGain()
+            }
+        }.onFailure { err ->
+            Log.w("BurdamixPlayer", "LoudnessEnhancer unavailable: ${err.message}")
+        }
+    }
+
+    private fun applyNormalizationGain() {
+        val le = loudnessEnhancer ?: return
+        runCatching {
+            if (!normalizeOn || normalizeGainDb <= 0f) {
+                le.setTargetGain(0)
+                le.enabled = false
+            } else {
+                le.setTargetGain((normalizeGainDb * 100f).roundToInt().coerceIn(0, 600))
+                le.enabled = true
+            }
         }
     }
 

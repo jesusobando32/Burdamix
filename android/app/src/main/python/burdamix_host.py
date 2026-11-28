@@ -176,3 +176,137 @@ def resolve_tracks(ids_json):
             "cover_url": cover_url,
         })
     return json.dumps(out, ensure_ascii=False)
+
+
+def is_liked(track_id):
+    """Return whether `track_id` is currently liked."""
+    api = _api
+    if api is None or not isinstance(track_id, str) or not track_id:
+        return False
+    try:
+        items = api._library.listing()
+        return track_id in api._liked_ids(items)
+    except Exception:
+        return False
+
+
+def toggle_like(track_id):
+    """Toggle like state for `track_id` from notification / Android Auto. Returns new boolean state."""
+    api = _api
+    if api is None or not isinstance(track_id, str) or not track_id:
+        return False
+    try:
+        res = api.like_toggle(track_id)
+        return bool(res.get("liked", False))
+    except Exception:
+        return is_liked(track_id)
+
+
+def _auto_track_payload(t, path, media):
+    cover_url = f'{media.cover_url(t["id"])}?v={int(t.get("added", 0))}' if (media and media.port and t.get("cover")) else ""
+    return {
+        "id": t["id"],
+        "browsable": False,
+        "title": t.get("title", ""),
+        "artist": t.get("artist", ""),
+        "album": t.get("album", ""),
+        "duration": int(t.get("duration", 0) or 0),
+        "path": path or "",
+        "cover_url": cover_url,
+    }
+
+
+def auto_children(parent_id):
+    """Browse hierarchy for Android Auto (`MediaLibraryService`)."""
+    api = _api
+    if api is None:
+        return "[]"
+    lib = getattr(api, "_library", None)
+    media = getattr(api, "_media", None)
+    if lib is None:
+        return "[]"
+    tracks = lib.listing() or lib.scan(api._downloads_dir(), extra_folders=api._extra_music_dirs())
+    by_id = {t["id"]: t for t in tracks}
+
+    if parent_id in ("", "root"):
+        cats = [
+            {"id": "likes", "browsable": True, "title": "Me gusta", "subtitle": "Tus canciones favoritas"},
+            {"id": "playlists", "browsable": True, "title": "Playlists", "subtitle": "Tus listas"},
+            {"id": "albums", "browsable": True, "title": "Álbumes", "subtitle": "Tu biblioteca por álbum"},
+            {"id": "songs", "browsable": True, "title": "Todas las canciones", "subtitle": f"{len(tracks)} pistas"},
+        ]
+        return json.dumps(cats, ensure_ascii=False)
+
+    if parent_id == "likes":
+        liked = api._liked_ids(tracks)
+        out = [_auto_track_payload(t, lib.path_of(t["id"]), media) for t in tracks if t["id"] in liked]
+        return json.dumps(out[:200], ensure_ascii=False)
+
+    if parent_id == "songs":
+        out = [_auto_track_payload(t, lib.path_of(t["id"]), media) for t in tracks[:200]]
+        return json.dumps(out, ensure_ascii=False)
+
+    if parent_id == "playlists":
+        cats = [
+            {
+                "id": f"pl:{pl['id']}",
+                "browsable": True,
+                "title": pl["name"],
+                "subtitle": f"{len(pl.get('paths', []))} canciones",
+            }
+            for pl in getattr(api._collections, "playlists", [])
+        ]
+        return json.dumps(cats, ensure_ascii=False)
+
+    if parent_id.startswith("pl:"):
+        pid = parent_id[3:]
+        by_path = {os.path.normcase(os.path.abspath(t["path"])): t for t in tracks if t.get("path")}
+        pl = next((p for p in api._collections.playlists if p["id"] == pid), None)
+        if not pl:
+            return "[]"
+        out = []
+        for p in pl.get("paths", []):
+            t = by_path.get(p)
+            if t:
+                out.append(_auto_track_payload(t, lib.path_of(t["id"]), media))
+        return json.dumps(out[:200], ensure_ascii=False)
+
+    if parent_id == "albums":
+        groups = {}
+        for t in tracks:
+            if t.get("kind") == "album" and t.get("group"):
+                groups.setdefault(t["group"], 0)
+                groups[t["group"]] += 1
+        cats = [
+            {"id": f"alb:{name}", "browsable": True, "title": name, "subtitle": f"{count} canciones"}
+            for name, count in sorted(groups.items(), key=lambda kv: kv[0].casefold())
+        ]
+        return json.dumps(cats, ensure_ascii=False)
+
+    if parent_id.startswith("alb:"):
+        alb = parent_id[4:]
+        out = [
+            _auto_track_payload(t, lib.path_of(t["id"]), media)
+            for t in tracks
+            if t.get("kind") == "album" and t.get("group") == alb
+        ]
+        return json.dumps(out[:200], ensure_ascii=False)
+
+    if parent_id in by_id:
+        t = by_id[parent_id]
+        return json.dumps([_auto_track_payload(t, lib.path_of(t["id"]), media)], ensure_ascii=False)
+    return "[]"
+
+
+def auto_search(query):
+    """Search tracks for Android Auto voice/text queries."""
+    api = _api
+    if api is None or not isinstance(query, str) or not query.strip():
+        return "[]"
+    lib = getattr(api, "_library", None)
+    media = getattr(api, "_media", None)
+    if lib is None:
+        return "[]"
+    _total, items = lib.query(q=query.strip(), limit=30)
+    out = [_auto_track_payload(t, lib.path_of(t["id"]), media) for t in items if lib.path_of(t["id"])]
+    return json.dumps(out, ensure_ascii=False)

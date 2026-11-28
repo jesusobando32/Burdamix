@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
@@ -35,9 +36,10 @@ import java.util.concurrent.TimeUnit
 
 /**
  * The window of Burdamix: a WebView showing `gui/web` (assets) backed by Python (Chaquopy) and
- * the independent [PlaybackService] (Media3 ExoPlayer).
- * Heavy engine initialization runs off the UI thread to prevent startup ANRs, while keeping
- * camera QR scanning, KeepAliveService background sync, notifications, and Music/Burdamix storage.
+ * the independent [PlaybackService] (Media3 MediaLibraryService).
+ * Heavy engine initialization runs off the UI thread to prevent startup ANRs, while supporting
+ * Spotify Share intents (ACTION_SEND), subtle haptics, battery settings shortcut, QR camera,
+ * KeepAliveService, notifications, and Music/Burdamix storage.
  */
 class WebActivity : Activity() {
     private lateinit var web: WebView
@@ -49,6 +51,8 @@ class WebActivity : Activity() {
     private var pendingCamera: PermissionRequest? = null
     @Volatile private var waitingStorage = false
     @Volatile private var uiVisible = false
+    @Volatile private var pageLoaded = false
+    @Volatile private var pendingSharedText: String? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,6 +61,7 @@ class WebActivity : Activity() {
             WebView.setWebContentsDebuggingEnabled(true)
         }
         Platform.init(applicationContext)
+        captureSharedIntent(intent)
 
         // Initialize Python backend & FFmpeg off the UI thread so cold start never triggers an ANR.
         initPool.execute {
@@ -86,7 +91,6 @@ class WebActivity : Activity() {
                 Log.e("Burdamix", "Failed to start Python host", error)
                 hostReady.completeExceptionally(error)
             }
-            // Unpack/init FFmpeg asynchronously without blocking the page load or library browsing.
             runCatching { FFmpeg.getInstance().init(application) }
                 .onFailure { Log.w("Burdamix", "FFmpeg async init warning: ${it.message}") }
         }
@@ -123,6 +127,12 @@ class WebActivity : Activity() {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
                     return true
                 }
+
+                override fun onPageFinished(view: WebView, url: String?) {
+                    super.onPageFinished(view, url)
+                    pageLoaded = true
+                    deliverPendingShare()
+                }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(message: ConsoleMessage): Boolean {
@@ -130,7 +140,6 @@ class WebActivity : Activity() {
                     return true
                 }
 
-                // The camera for the QR scanner (gui/web/scan.js). Only permitted from app's own asset origin.
                 override fun onPermissionRequest(request: PermissionRequest) {
                     runOnUiThread {
                         val camera = request.resources.filter { it == PermissionRequest.RESOURCE_VIDEO_CAPTURE }
@@ -170,12 +179,41 @@ class WebActivity : Activity() {
         web.loadUrl("https://${WebViewAssetLoader.DEFAULT_DOMAIN}/assets/index.html")
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureSharedIntent(intent)
+        deliverPendingShare()
+    }
+
+    private fun captureSharedIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND) {
+            val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            if (!shared.isNullOrEmpty()) {
+                pendingSharedText = shared
+            }
+        }
+    }
+
+    private fun deliverPendingShare() {
+        val text = pendingSharedText ?: return
+        if (!pageLoaded || !::web.isInitialized || isDestroyed) return
+        pendingSharedText = null
+        runOnUiThread {
+            if (!isDestroyed) {
+                web.evaluateJavascript(
+                    "window.__burdamixSharedText && window.__burdamixSharedText(${JSONObject.quote(text)})",
+                    null,
+                )
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         if (waitingStorage) {
             waitingStorage = false
             if (Storage.canWrite(Storage.sharedMusic())) {
-                // Migrate legacy private files into public Music/Burdamix safely in the background.
                 bridgePool.execute {
                     val res = runCatching { Storage.migrateLegacyToPublic(applicationContext) }
                         .getOrElse { emptyMap() }
@@ -325,6 +363,25 @@ class WebActivity : Activity() {
         fun openNotificationSettings(): Boolean = Platform.openNotificationSettings()
 
         @JavascriptInterface
+        fun isBatteryOptimized(): Boolean = !Platform.isIgnoringBatteryOptimizations()
+
+        @JavascriptInterface
+        fun openBatterySettings(): Boolean = Platform.openBatterySettings()
+
+        @JavascriptInterface
+        fun haptic(kind: String) {
+            runOnUiThread {
+                if (!::web.isInitialized || isDestroyed) return@runOnUiThread
+                val code = when (kind) {
+                    "confirm" -> if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CONTEXT_CLICK
+                    "heavy" -> HapticFeedbackConstants.LONG_PRESS
+                    else -> HapticFeedbackConstants.CLOCK_TICK
+                }
+                web.performHapticFeedback(code)
+            }
+        }
+
+        @JavascriptInterface
         fun requestStorageAccess() = runOnUiThread {
             getSharedPreferences("burdamix", MODE_PRIVATE).edit().remove(PREF_PRIVATE).apply()
             waitingStorage = true
@@ -431,6 +488,11 @@ class WebActivity : Activity() {
                     "seek" -> engine.seekTo(payload.optLong("positionMs", 0L))
                     "repeat" -> engine.setRepeat(payload.optString("mode", "off"))
                     "shuffle" -> engine.setShuffle(payload.optBoolean("enabled", false))
+                    "liked" -> engine.setLiked(payload.optBoolean("liked", false))
+                    "normalize" -> engine.setNormalization(
+                        payload.optBoolean("on", false),
+                        payload.optDouble("gainDb", 0.0).toFloat(),
+                    )
                     "volume" -> engine.setVolume(
                         payload.optDouble("volume", 0.8).toFloat(),
                         payload.optBoolean("muted", false),
