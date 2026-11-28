@@ -203,6 +203,9 @@ def run_audit(out_dir: Path):
 
             page.click('button.nav[data-view="settings"]')
             page.wait_for_timeout(400)
+            if page.locator('#tools-maintenance').count() and not page.evaluate("() => document.getElementById('tools-maintenance').open"):
+                page.click('#tools-maintenance > summary')
+                page.wait_for_timeout(200)
             page.click('#diag-run')
             page.wait_for_timeout(300)
             page.click('#diag-details summary')
@@ -244,6 +247,9 @@ def run_audit(out_dir: Path):
             mpage.wait_for_timeout(400)
             mpage.click('#more-scroll button[data-go="settings"]')
             mpage.wait_for_timeout(450)
+            if mpage.locator('#tools-maintenance').count() and not mpage.evaluate("() => document.getElementById('tools-maintenance').open"):
+                mpage.click('#tools-maintenance > summary')
+                mpage.wait_for_timeout(200)
             mpage.click('#diag-run')
             mpage.wait_for_timeout(300)
             mpage.click('#diag-details summary')

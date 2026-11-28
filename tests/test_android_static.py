@@ -307,3 +307,24 @@ def test_performance_battery_and_ram_contracts():
     assert "syncTickTimer" in player_js and "Intl.Collator" in player_js
     lyrics_js = read(WEB, "lyrics.js")
     assert "syncLyricsTimer" in lyrics_js and "lineEls" in lyrics_js
+
+
+def test_v2_features_wired_in_android_and_web():
+    manifest = read(APP, "AndroidManifest.xml")
+    assert "android.permission.ACCESS_NETWORK_STATE" in manifest
+
+    platform = read(KOTLIN, "Platform.kt")
+    assert "fun isOnWifi(): Boolean" in platform
+
+    activity = read(KOTLIN, "WebActivity.kt")
+    assert "fun isOnWifi(): Boolean" in activity
+
+    host = read(APP, "python", "burdamix_host.py")
+    assert "BURDAMIX_APP_VERSION" in host and "_is_on_wifi" in host
+
+    html = read(WEB, "index.html")
+    assert 'id="lib-tools-btn"' in html
+    assert 'id="tools-maintenance"' in html
+    assert 'id="st-wrapped-btn"' in html
+    assert 'id="set-wifi-only"' in html
+
