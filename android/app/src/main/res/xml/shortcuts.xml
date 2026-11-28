@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="resume"
+        android:enabled="true"
+        android:icon="@drawable/ic_play"
+        android:shortcutShortLabel="@string/sc_resume_short"
+        android:shortcutLongLabel="@string/sc_resume_long">
+        <intent
+            android:action="app.burdamix.ACTION_SHORTCUT"
+            android:targetPackage="app.burdamix"
+            android:targetClass="app.burdamix.WebActivity">
+            <extra android:name="shortcut" android:value="resume" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="liked_shuffle"
+        android:enabled="true"
+        android:icon="@drawable/ic_heart_on"
+        android:shortcutShortLabel="@string/sc_liked_short"
+        android:shortcutLongLabel="@string/sc_liked_long">
+        <intent
+            android:action="app.burdamix.ACTION_SHORTCUT"
+            android:targetPackage="app.burdamix"
+            android:targetClass="app.burdamix.WebActivity">
+            <extra android:name="shortcut" android:value="liked_shuffle" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="search"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_burdamix"
+        android:shortcutShortLabel="@string/sc_search_short"
+        android:shortcutLongLabel="@string/sc_search_long">
+        <intent
+            android:action="app.burdamix.ACTION_SHORTCUT"
+            android:targetPackage="app.burdamix"
+            android:targetClass="app.burdamix.WebActivity">
+            <extra android:name="shortcut" android:value="search" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="library"
+        android:enabled="true"
+        android:icon="@drawable/ic_shuffle_on"
+        android:shortcutShortLabel="@string/sc_library_short"
+        android:shortcutLongLabel="@string/sc_library_long">
+        <intent
+            android:action="app.burdamix.ACTION_SHORTCUT"
+            android:targetPackage="app.burdamix"
+            android:targetClass="app.burdamix.WebActivity">
+            <extra android:name="shortcut" android:value="library" />
+        </intent>
+    </shortcut>
+</shortcuts>

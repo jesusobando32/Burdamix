@@ -5,6 +5,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -48,6 +50,62 @@ object Platform {
         caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     } catch (_: Exception) {
         true
+    }
+
+    /** Active audio output description as JSON `{id, label, kind}` for Auto-EQ and device switcher UI. */
+    @JvmStatic
+    fun currentAudioOutput(): String = try {
+        val am = context.getSystemService(AudioManager::class.java)
+        val devices = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: emptyArray()
+        val bt = devices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        }
+        val wired = devices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+        }
+        val chosen = bt ?: wired
+        val kind = when {
+            bt != null -> "bluetooth"
+            wired != null -> "wired"
+            else -> "speaker"
+        }
+        val rawName = runCatching { chosen?.productName?.toString()?.trim().orEmpty() }.getOrElse { "" }
+        val label = when {
+            kind == "bluetooth" -> if (rawName.isNotEmpty()) rawName else "Bluetooth"
+            kind == "wired" -> if (rawName.isNotEmpty()) rawName else "Audífonos cableados"
+            else -> "Altavoz del teléfono"
+        }
+        val safeId = "$kind:${label.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { kind }}"
+        org.json.JSONObject().put("id", safeId).put("label", label).put("kind", kind).toString()
+    } catch (_: Exception) {
+        org.json.JSONObject().put("id", "speaker:default").put("label", "Altavoz del teléfono").put("kind", "speaker").toString()
+    }
+
+    /** Opens Android's native system media output / Bluetooth picker. */
+    @JvmStatic
+    fun openAudioOutputSwitcher(): Boolean {
+        val intents = buildList {
+            add(Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG").putExtra("package_name", context.packageName))
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                add(Intent(Settings.Panel.ACTION_VOLUME))
+            }
+            add(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        }
+        for (intent in intents) {
+            try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            } catch (_: Exception) {
+                continue
+            }
+        }
+        return false
     }
 
     /** Opens the notification settings of this app, where the user can allow them. */

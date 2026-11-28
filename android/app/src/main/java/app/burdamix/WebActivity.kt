@@ -7,9 +7,16 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
 import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -53,6 +60,8 @@ class WebActivity : Activity() {
     @Volatile private var uiVisible = false
     @Volatile private var pageLoaded = false
     @Volatile private var pendingSharedText: String? = null
+    @Volatile private var pendingShortcut: String? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -179,6 +188,23 @@ class WebActivity : Activity() {
         }
         setContentView(web)
         web.loadUrl("https://${WebViewAssetLoader.DEFAULT_DOMAIN}/assets/index.html")
+        registerAudioDeviceWatcher()
+    }
+
+    private fun registerAudioDeviceWatcher() {
+        val am = getSystemService(AudioManager::class.java) ?: return
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = notifyAudioOutput()
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = notifyAudioOutput()
+        }
+        audioDeviceCallback = cb
+        am.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
+    }
+
+    private fun notifyAudioOutput() {
+        if (!pageLoaded || !::web.isInitialized || isDestroyed) return
+        val outJson = Platform.currentAudioOutput()
+        web.evaluateJavascript("window.__burdamixAudioOutput && window.__burdamixAudioOutput(${JSONObject.quote(outJson)})", null)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -194,19 +220,38 @@ class WebActivity : Activity() {
             if (!shared.isNullOrEmpty()) {
                 pendingSharedText = shared
             }
+        } else if (intent?.action == "app.burdamix.ACTION_SHORTCUT") {
+            val sc = intent.getStringExtra("shortcut")?.trim()
+            if (!sc.isNullOrEmpty()) {
+                pendingShortcut = sc
+            }
         }
     }
 
     private fun deliverPendingShare() {
-        val text = pendingSharedText ?: return
         if (!pageLoaded || !::web.isInitialized || isDestroyed) return
-        pendingSharedText = null
-        runOnUiThread {
-            if (!isDestroyed) {
-                web.evaluateJavascript(
-                    "window.__burdamixSharedText && window.__burdamixSharedText(${JSONObject.quote(text)})",
-                    null,
-                )
+        val text = pendingSharedText
+        if (text != null) {
+            pendingSharedText = null
+            runOnUiThread {
+                if (!isDestroyed) {
+                    web.evaluateJavascript(
+                        "window.__burdamixSharedText && window.__burdamixSharedText(${JSONObject.quote(text)})",
+                        null,
+                    )
+                }
+            }
+        }
+        val sc = pendingShortcut
+        if (sc != null) {
+            pendingShortcut = null
+            runOnUiThread {
+                if (!isDestroyed) {
+                    web.evaluateJavascript(
+                        "window.__burdamixShortcut && window.__burdamixShortcut(${JSONObject.quote(sc)})",
+                        null,
+                    )
+                }
             }
         }
     }
@@ -241,6 +286,7 @@ class WebActivity : Activity() {
         uiVisible = true
         if (::web.isInitialized) web.onResume()
         PlaybackService.engineOrNull()?.setUiVisible(true)
+        bridgePool.execute { runCatching { host?.callAttr("set_connect_active", true) } }
         PlaybackService.onStateListener = { stateJson ->
             if (uiVisible && !isDestroyed) {
                 runOnUiThread {
@@ -269,6 +315,9 @@ class WebActivity : Activity() {
         uiVisible = false
         PlaybackService.onStateListener = null
         PlaybackService.engineOrNull()?.setUiVisible(false)
+        if (!PlaybackService.playing) {
+            bridgePool.execute { runCatching { host?.callAttr("set_connect_active", false) } }
+        }
         if (::web.isInitialized) web.onPause()
         super.onStop()
     }
@@ -292,6 +341,10 @@ class WebActivity : Activity() {
         uiVisible = false
         PlaybackService.onStateListener = null
         PlaybackService.onAction = null
+        audioDeviceCallback?.let { cb ->
+            runCatching { getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(cb) }
+        }
+        audioDeviceCallback = null
         // IMPORTANT: Do NOT stop PlaybackService here so music keeps playing cleanly in the background.
         bridgePool.shutdownNow()
         initPool.shutdownNow()
@@ -317,6 +370,9 @@ class WebActivity : Activity() {
             if (Storage.canWrite(Storage.sharedMusic())) {
                 bridgePool.execute { runCatching { Storage.migrateLegacyToPublic(applicationContext) } }
             }
+        }
+        if (requestCode == REQUEST_BLUETOOTH && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            notifyAudioOutput()
         }
     }
 
@@ -356,6 +412,23 @@ class WebActivity : Activity() {
             fileChooser = null
             return
         }
+        if (requestCode == REQUEST_FOLDER && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri != null && ::web.isInitialized && !isDestroyed) {
+                val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
+                if (docId.startsWith("primary:")) {
+                    val rel = docId.removePrefix("primary:").trim('/')
+                    val base = Environment.getExternalStorageDirectory().path
+                    val folderPath = if (rel.isEmpty()) base else "$base/$rel"
+                    runOnUiThread {
+                        if (!isDestroyed) {
+                            web.evaluateJavascript("window.__burdamixFolderPicked && window.__burdamixFolderPicked(${JSONObject.quote(folderPath)})", null)
+                        }
+                    }
+                }
+            }
+            return
+        }
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
     }
@@ -367,6 +440,8 @@ class WebActivity : Activity() {
         const val REQUEST_PERMISSIONS = 42
         const val REQUEST_STORAGE = 43
         const val REQUEST_CAMERA = 44
+        const val REQUEST_BLUETOOTH = 45
+        const val REQUEST_FOLDER = 46
         const val PREF_PRIVATE = "private_music"
     }
 
@@ -385,6 +460,33 @@ class WebActivity : Activity() {
 
         @JavascriptInterface
         fun isOnWifi(): Boolean = Platform.isOnWifi()
+
+        @JavascriptInterface
+        fun currentAudioOutput(): String = Platform.currentAudioOutput()
+
+        @JavascriptInterface
+        fun openAudioOutputSwitcher(): Boolean = Platform.openAudioOutputSwitcher()
+
+        @JavascriptInterface
+        fun hasBluetoothPermission(): Boolean =
+            Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+        @JavascriptInterface
+        fun requestBluetoothPermission() = runOnUiThread {
+            if (Build.VERSION.SDK_INT >= 31 &&
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_BLUETOOTH)
+            }
+        }
+
+        @JavascriptInterface
+        fun pickExternalFolder() = runOnUiThread {
+            runCatching {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_FOLDER)
+            }
+        }
 
         @JavascriptInterface
         fun isBatteryOptimized(): Boolean = !Platform.isIgnoringBatteryOptimizations()

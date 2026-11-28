@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sc_resume_short">Reanudar</string>
+    <string name="sc_resume_long">Reanudar última canción</string>
+    <string name="sc_liked_short">Me gusta</string>
+    <string name="sc_liked_long">Me gusta en aleatorio</string>
+    <string name="sc_search_short">Descargar</string>
+    <string name="sc_search_long">Buscar o pegar enlace</string>
+    <string name="sc_library_short">Biblioteca</string>
+    <string name="sc_library_long">Abrir tu biblioteca</string>
+</resources>

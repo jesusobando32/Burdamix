@@ -74,6 +74,14 @@ def start(files_dir, music_dir, ffmpeg, lib_dirs, share_dir=None, old_music_dir=
     """Prepares the environment and creates the Api. Must be called before the page loads."""
     global _api
     os.environ["BURDAMIX_PLATFORM"] = "android"
+    if not os.environ.get("BURDAMIX_DEVICE_NAME"):
+        try:
+            from java import jclass
+            model = str(jclass("android.os.Build").MODEL or "").strip()
+            if model:
+                os.environ["BURDAMIX_DEVICE_NAME"] = model
+        except Exception:
+            pass
     if app_version:
         os.environ["BURDAMIX_APP_VERSION"] = str(app_version)
     if share_dir:
@@ -159,6 +167,18 @@ def trim_memory():
     import gc
     gc.collect()
     return True
+
+
+def set_connect_active(active=True):
+    """Pause or resume LAN Connect listener when Android enters/leaves background to preserve battery."""
+    api = _api
+    if api is None:
+        return False
+    fn = getattr(api, "connect_set_active", None)
+    if callable(fn):
+        fn(bool(active))
+        return True
+    return False
 
 
 def methods():
