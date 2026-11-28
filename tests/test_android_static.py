@@ -328,3 +328,27 @@ def test_v2_features_wired_in_android_and_web():
     assert 'id="st-wrapped-btn"' in html
     assert 'id="set-wifi-only"' in html
 
+
+def test_v3_features_wired_in_android_and_web():
+    manifest = read(APP, "AndroidManifest.xml")
+    assert "android.permission.BLUETOOTH_CONNECT" in manifest
+    assert "android.app.shortcuts" in manifest
+
+    shortcuts = read(APP, "res", "xml", "shortcuts.xml")
+    for name in ("resume", "liked_shuffle", "search", "library"):
+        assert name in shortcuts
+    strings = read(APP, "res", "values", "strings.xml")
+    assert "sc_resume_short" in strings
+
+    platform = read(KOTLIN, "Platform.kt")
+    assert "fun currentAudioOutput(): String" in platform
+    assert "fun openAudioOutputSwitcher(): Boolean" in platform
+
+    activity = read(KOTLIN, "WebActivity.kt")
+    for m in ("currentAudioOutput", "openAudioOutputSwitcher", "requestBluetoothPermission", "pickExternalFolder"):
+        assert f"fun {m}(" in activity
+
+    html = read(WEB, "index.html")
+    for eid in ('id="pl-devices"', 'id="eq-auto-device"', 'id="extra-folders-card"', 'id="batch-btn"', 'id="tags-scan-incomplete"'):
+        assert eid in html
+

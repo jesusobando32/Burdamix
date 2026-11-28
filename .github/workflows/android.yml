@@ -37,7 +37,7 @@ jobs:
       - name: Tests of the Python that goes into the app
         run: |
           python -m pip install --upgrade pip pytest yt-dlp yt-dlp-ejs mutagen eyed3 pillow requests flask segno tekore
-          python -m pytest tests/test_android_spike.py tests/test_android_static.py tests/test_android_host.py tests/test_android_bridge_js.py tests/test_web_scripts.py tests/test_library_index.py tests/test_download_manager.py tests/test_security_audit.py tests/test_profile_backup.py tests/test_duplicates.py tests/test_loudness_and_lyrics.py tests/test_performance_optimizations.py tests/test_lan_sync.py tests/test_new_features.py -q
+          python -m pytest tests/test_android_spike.py tests/test_android_static.py tests/test_android_host.py tests/test_android_bridge_js.py tests/test_web_scripts.py tests/test_library_index.py tests/test_download_manager.py tests/test_security_audit.py tests/test_profile_backup.py tests/test_duplicates.py tests/test_loudness_and_lyrics.py tests/test_performance_optimizations.py tests/test_lan_sync.py tests/test_new_features.py tests/test_lan_connect.py tests/test_v3_features.py -q
 
       - name: Install Android NDK 27.1.12297006 (for libc++_shared.so)
         run: |
