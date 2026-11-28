@@ -627,10 +627,14 @@ let saveTimer = null;
 async function loadSettings() {
   const s = await call("get_settings");
   if (s.error) return;
+  applyRuntimeSettings(s);
   renderAccentPicker();
   $("#set-folder-path").textContent = folderLabel(s.effective_downloads_dir); $("#set-folder-path").title = s.effective_downloads_dir;
   $("#set-workers").value = s.workers; $("#set-workers-out").textContent = s.workers;
   $("#set-interludes").checked = s.skip_interludes;
+  if ($("#set-auto-lyrics")) $("#set-auto-lyrics").checked = !!s.auto_lyrics;
+  if ($("#set-normalize")) $("#set-normalize").checked = !!s.normalize_volume;
+  if ($("#set-haptics")) $("#set-haptics").checked = s.haptics !== false;
   const sel = $("#set-browser");
   sel.innerHTML = '<option value="">No usar</option>' + s.browsers.map(b => `<option value="${esc(b)}">${esc(b[0].toUpperCase() + b.slice(1))}</option>`).join("");
   sel.value = s.browser;
@@ -642,6 +646,29 @@ async function loadSettings() {
   refreshDiagnostics();
   refreshTrash();
   refreshStorageStatus();
+  refreshBatteryCard();
+}
+
+function applyRuntimeSettings(s) {
+  if (!s || typeof P === "undefined") return;
+  const normChanged = P.normalize !== !!s.normalize_volume;
+  P.normalize = !!s.normalize_volume;
+  P.haptics = s.haptics !== false;
+  if (normChanged && typeof syncTrackLoudness === "function") {
+    syncTrackLoudness(typeof current === "function" ? current() : null);
+  }
+}
+
+function refreshBatteryCard() {
+  const card = $("#battery-card"), host = window.BurdamixAndroid;
+  if (!card || !host || typeof host.isBatteryOptimized !== "function") return;
+  try {
+    const opt = host.isBatteryOptimized();
+    $("#battery-summary").textContent = opt
+      ? "El teléfono puede congelar Burdamix en segundo plano durante descargas largas. Pulsa para permitir ejecución sin restricciones."
+      : "Burdamix ya tiene permiso para ejecutarse sin restricciones de batería en segundo plano.";
+    $("#set-battery-btn").textContent = opt ? "Sin restricciones" : "Revisar ajuste";
+  } catch (e) { /* safe */ }
 }
 
 function renderDiagnostics(rep) {
@@ -797,20 +824,134 @@ function showNamingExample() {
 
 function saveSettingsSoon() {
   clearTimeout(saveTimer);
+  const payload = {
+    workers: +$("#set-workers").value,
+    skip_interludes: $("#set-interludes").checked,
+    browser: $("#set-browser").value,
+    name_style: $("#set-naming").value,
+    auto_lyrics: $("#set-auto-lyrics") ? $("#set-auto-lyrics").checked : false,
+    normalize_volume: $("#set-normalize") ? $("#set-normalize").checked : false,
+    haptics: $("#set-haptics") ? $("#set-haptics").checked : true,
+  };
+  applyRuntimeSettings(payload);
   saveTimer = setTimeout(async () => {
-    const r = await call("save_settings", {
-      workers: +$("#set-workers").value, skip_interludes: $("#set-interludes").checked, browser: $("#set-browser").value,
-      name_style: $("#set-naming").value,
-    });
+    const r = await call("save_settings", payload);
     if (r.ok === false) toast(r.error, true);
   }, 300);
+}
+
+let lastDupGroups = [];
+
+async function exportProfile() {
+  const btn = $("#profile-export");
+  if (btn) btn.disabled = true;
+  try {
+    if (onAndroid() && window.BurdamixAndroid && typeof window.BurdamixAndroid.shareFile === "function") {
+      const r = await call("profile_export_file");
+      if (r && r.ok && r.path) {
+        if (!window.BurdamixAndroid.shareFile(r.path, "application/json", "Copia de seguridad Burdamix")) {
+          toast("No pude abrir la hoja para compartir el archivo.", true);
+        }
+        return;
+      }
+    }
+    const r = await call("profile_export_file");
+    if (r && r.cancelled) return;
+    if (r && r.ok && r.path) return toast("Perfil exportado.");
+    const raw = await call("profile_export");
+    if (!raw || !raw.ok) return toast("No pude exportar el perfil.", true);
+    const blob = new Blob([raw.json], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = raw.filename || "burdamix-perfil.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast("Perfil descargado.");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function applyProfileImport(raw) {
+  const r = await call("profile_import", raw);
+  if (!r || !r.ok) return toast((r && r.error) || "No pude importar esa copia.", true);
+  toast(`Perfil fusionado: +${r.likes_added || 0} Me gusta, ${r.playlists_merged || 0} playlists, +${r.stats_added || 0} escuchas, +${r.lyrics_added || 0} letras.`);
+  loadSettings();
+  if (typeof Player !== "undefined") Player.refresh();
+}
+
+async function importProfileAction() {
+  if (!onAndroid() && !location.search.includes("demo")) {
+    const r = await call("profile_import_file");
+    if (r && r.cancelled) return;
+    if (r && r.ok) {
+      toast(`Perfil fusionado: +${r.likes_added || 0} Me gusta, ${r.playlists_merged || 0} playlists, +${r.stats_added || 0} escuchas.`);
+      loadSettings();
+      if (typeof Player !== "undefined") Player.refresh();
+      return;
+    }
+    if (r && r.error && r.error !== "Usa el selector de archivo de la interfaz.") {
+      toast(r.error, true);
+      return;
+    }
+  }
+  $("#profile-file").click();
+}
+
+async function scanDuplicates() {
+  const btn = $("#dup-scan"), cleanBtn = $("#dup-clean"), box = $("#dup-list");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await call("library_duplicates");
+    if (!r || !r.ok) return toast("No pude analizar la biblioteca.", true);
+    lastDupGroups = r.groups || [];
+    $("#dup-badge").textContent = r.total_extra ? `${r.total_extra} repetidas (${r.reclaim_mb} MB)` : "Sin duplicados";
+    $("#dup-badge").className = "badge " + (r.total_extra ? "warn" : "ok");
+    if (!lastDupGroups.length) {
+      box.innerHTML = "";
+      cleanBtn.classList.add("hidden");
+      toast("No se encontraron canciones duplicadas.");
+      return;
+    }
+    cleanBtn.classList.remove("hidden");
+    box.innerHTML = lastDupGroups.slice(0, 30).map(g => `<div class="dup-group"><b>${esc(g.label)}</b>${g.items.map(it =>
+      `<div class="dup-item${it.keep ? " keep" : ""}"><span>${it.keep ? "Conservar" : "A papelera"} · ${esc(it.kind)}${it.group ? ` (${esc(it.group)})` : ""}</span><span>${it.size_kb} KB</span></div>`).join("")}</div>`).join("")
+      + (lastDupGroups.length > 30 ? `<p class="muted small">… y ${lastDupGroups.length - 30} grupos más.</p>` : "");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function cleanDuplicates() {
+  if (!lastDupGroups.length) return;
+  const pairs = lastDupGroups.map(g => {
+    const keep = (g.items.find(i => i.keep) || g.items[0]).id;
+    const remove = g.items.filter(i => i.id !== keep).map(i => i.id);
+    return { keep, remove };
+  }).filter(p => p.remove.length);
+  const ok = await confirmDialog({
+    title: "¿Limpiar copias duplicadas?",
+    text: "Se conservará la mejor copia de cada canción (sus Me gusta y playlists se mantienen) y el resto irá a la papelera.",
+    ok: "Enviar a papelera",
+    danger: true,
+  });
+  if (!ok) return;
+  const r = await call("library_resolve_duplicates", pairs);
+  toast(r && r.ok ? `Enviadas ${r.removed || 0} copias a la papelera (${r.reclaimed_mb || 0} MB).` : "No pude limpiar los duplicados.", !(r && r.ok));
+  lastDupGroups = [];
+  $("#dup-list").innerHTML = "";
+  $("#dup-clean").classList.add("hidden");
+  $("#dup-badge").textContent = "Limpia";
+  $("#dup-badge").className = "badge ok";
+  refreshTrash();
+  if (typeof Player !== "undefined") Player.refresh();
 }
 
 /* ---------- demo mode (browser only) ---------- */
 function demoApi() {
   const art = (a, b) => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='${a}'/><stop offset='1' stop-color='${b}'/></linearGradient></defs><rect width='96' height='96' fill='url(#g)'/></svg>`);
   const names = ["Blinding Lights", "Save Your Tears", "Starboy", "Heartless", "Die For You", "Take My Breath", "In Your Eyes", "Out of Time"];
-  let queue = [], cfg = { configured: true, logged_in: true }, settings = { downloads_dir: "", workers: 5, skip_interludes: true, browser: "", name_style: "artist_title" };
+  let queue = [], cfg = { configured: true, logged_in: true }, settings = { downloads_dir: "", workers: 5, skip_interludes: true, browser: "", name_style: "artist_title", auto_lyrics: false, normalize_volume: false, haptics: true };
   const items = names.map((t, i) => ({ key: "k" + i, title: t, artists: "The Weeknd", album: "After Hours", seconds: 190 + i * 7,
     cover: art(["#3a1c71", "#134e5e", "#7b2d26", "#1f4037"][i % 4], ["#d76d77", "#71b280", "#f0a500", "#99f2c8"][i % 4]), saved: "", already: i === 3 }));
   const push = (kind, data) => queue.push({ kind, t: Date.now(), ...data });
@@ -972,6 +1113,27 @@ function init() {
   };
   $("#set-workers").oninput = () => { $("#set-workers-out").textContent = $("#set-workers").value; saveSettingsSoon(); };
   $("#set-interludes").onchange = saveSettingsSoon;
+  if ($("#set-auto-lyrics")) $("#set-auto-lyrics").onchange = saveSettingsSoon;
+  if ($("#set-normalize")) $("#set-normalize").onchange = saveSettingsSoon;
+  if ($("#set-haptics")) $("#set-haptics").onchange = saveSettingsSoon;
+  if ($("#set-battery-btn")) $("#set-battery-btn").onclick = () => {
+    if (window.BurdamixAndroid && typeof window.BurdamixAndroid.openBatterySettings === "function") {
+      window.BurdamixAndroid.openBatterySettings();
+    }
+  };
+  if ($("#profile-export")) $("#profile-export").onclick = exportProfile;
+  if ($("#profile-import")) $("#profile-import").onclick = importProfileAction;
+  if ($("#profile-file")) $("#profile-file").onchange = ev => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    if (file.size > 25e6) return toast("Ese archivo supera el límite de 25 MB.", true);
+    const reader = new FileReader();
+    reader.onload = () => applyProfileImport(String(reader.result || ""));
+    reader.readAsText(file, "utf-8");
+  };
+  if ($("#dup-scan")) $("#dup-scan").onclick = scanDuplicates;
+  if ($("#dup-clean")) $("#dup-clean").onclick = cleanDuplicates;
   $("#set-browser").onchange = saveSettingsSoon;
   $("#set-naming").onchange = () => { showNamingExample(); saveSettingsSoon(); };
   $("#set-update").onclick = updateYtdlp;
@@ -993,6 +1155,7 @@ function init() {
     wasNarrow = narrow; moveNavInd(); moveSegInd();
   });
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { moveNavInd(); moveSegInd(); });
+  call("get_settings").then(s => { if (s && !s.error) applyRuntimeSettings(s); }).catch(() => {});
   refreshState().then(st => {
     if (st && st.configured === false) { show("tutorial"); toast("Primero conecta el programa con Spotify."); }
   });

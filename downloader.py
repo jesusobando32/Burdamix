@@ -233,10 +233,11 @@ class SpotifyDownloader:
                  skip_interludes=True, interlude_max_seconds=DEFAULT_INTERLUDE_MAX_SECONDS,
                  intro_outro_max_seconds=DEFAULT_INTRO_OUTRO_MAX_SECONDS, short_max_seconds=DEFAULT_SHORT_MAX_SECONDS,
                  dry_run=False, ask_before_download=False, offer_browser_login=False, on_event=None,
-                 name_style=const.DEFAULT_NAME_STYLE, download_manager=None):
+                 name_style=const.DEFAULT_NAME_STYLE, download_manager=None, on_track_saved=None):
         self.name_style = name_style if name_style in const.NAME_STYLES else const.DEFAULT_NAME_STYLE
         self.on_event = on_event   # graphical interface: called with (kind, **data) as each song progresses
         self.download_manager = download_manager
+        self.on_track_saved = on_track_saved
         self.cancelled = threading.Event()   # set to stop starting new songs
         self.dry_run = dry_run   # list what would be downloaded and stop
         self.ask_before_download = ask_before_download   # list it, then ask yes/no
@@ -795,6 +796,11 @@ class SpotifyDownloader:
         resave_audio_clip_with_metadata(video_downloaded_path, track.get_metadata(), track_path, target_kbps, tag=song_info is None)
         if song_info is not None:
             self._tag_from_song_info(tag, track_path, song_info)
+        if self.on_track_saved is not None:
+            try:
+                self.on_track_saved(track, track_path)
+            except Exception:
+                pass
         if self.download_manager is not None and task_id:
             self.download_manager.mark_done(task_id)
 

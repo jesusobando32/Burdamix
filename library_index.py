@@ -74,6 +74,16 @@ class LibraryIndex:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title COLLATE NOCASE)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_added ON tracks(added DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_kind_group ON tracks(kind, group_name)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS loudness_cache (
+                path TEXT PRIMARY KEY,
+                mtime_ns INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                gain_db REAL NOT NULL
+            )
+            """
+        )
 
         self._fts5 = _fts5_supported(conn)
         if self._fts5:
@@ -310,3 +320,28 @@ class LibraryIndex:
             for r in rows
         ]
         return total, items
+
+    def get_loudness(self, path: str, mtime_ns: int, size: int) -> float | None:
+        with self._lock:
+            conn = self._ensure_conn()
+            row = conn.execute(
+                "SELECT gain_db FROM loudness_cache WHERE path = ? AND mtime_ns = ? AND size = ?",
+                (path, int(mtime_ns), int(size)),
+            ).fetchone()
+            return float(row["gain_db"]) if row is not None else None
+
+    def set_loudness(self, path: str, mtime_ns: int, size: int, gain_db: float):
+        with self._lock:
+            conn = self._ensure_conn()
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO loudness_cache (path, mtime_ns, size, gain_db)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(path) DO UPDATE SET
+                        mtime_ns=excluded.mtime_ns,
+                        size=excluded.size,
+                        gain_db=excluded.gain_db
+                    """,
+                    (path, int(mtime_ns), int(size), float(gain_db)),
+                )
