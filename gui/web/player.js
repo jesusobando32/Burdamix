@@ -26,19 +26,25 @@ const EQ_PRESETS = [
 const FLAT = EQ_PRESETS[0].bands;
 const MAX_CUSTOM = 8, MIN_CUSTOM = 3, MAX_SAVED_QUEUE = 2000;
 const QUICK_FADE = .35;     // seconds: when the user skips by hand
-const TICK = 150;
+const TICK = 250;
+const TICK_BG = 1200;
 const MAX_RECENT = 30;
+const LIB_FRESH_MS = 15000;
+const SAVE_INTERVAL_MS = 15000;
+const COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
 
 const MAX_SEEN = 5000;
 const P = {
-  tracks: [], byId: new Map(), queue: [], original: null, pos: -1,
+  tracks: [], tracksVer: 0, colVer: 0, visCache: null, libLoadedAt: 0, libDirty: false,
+  byId: new Map(), queue: [], original: null, pos: -1,
   shuffle: false, repeat: "off", volume: .8, muted: false, xf: 0,
   eq: { on: true, bands: [...FLAT], preset: "flat" },
   custom: [1, 2, 3].map(n => ({ id: "c" + n, name: "Personalizado " + n, bands: [...FLAT] })),
   seen: new Map(), q: "", sort: "artist", pulseOn: true, discId: "", swapToken: 0, armAngle: null, armLifted: true, armBusy: false, ready: false, dragging: false, errors: 0,
   ctx: null, decks: [], active: 0, pre: null, normGain: null, filters: [], analyser: null, master: null,
-  fading: null, timer: 0, saveTimer: 0, lastSaved: 0, lastSnapJson: "", accent: "", bars: 0, wired: false,
+  fading: null, timer: 0, tickMs: 0, saveTimer: 0, lastSaved: 0, lastSnapJson: "", accent: "", bars: 0, wired: false,
   libVirtual: null, qVirtual: null, preloadedUrl: "", history: [], prevTrackId: "",
+  _lastCur: "", _lastDur: "", _lastPct: "",
   normalize: false, haptics: true, normCache: new Map(),
   nativeState: { has: false, id: "", pos: -1, playing: false, positionMs: 0, durationMs: 0, updatedAt: 0 },
   recent: [],      // the ids of the songs played last, newest first (the start page of the phone layout shows them)
@@ -535,6 +541,8 @@ function render() {
   $("#pl-repeat").title = { off: "Repetir: no", all: "Repetir toda la cola", one: "Repetir esta canción" }[P.repeat];
   paintVolume();
   paint();
+  syncTickTimer();
+  if (typeof syncLyricsTimer === "function") syncLyricsTimer();
   loopSpectrum();   // also paused: the bars sink to a flat line (or draw it the first time)
 }
 
@@ -636,18 +644,32 @@ async function armBack() {
   paintArm();
 }
 
+function syncTickTimer() {
+  const playing = isPlaying();
+  const wanted = !playing ? 0 : document.hidden ? TICK_BG : TICK;
+  if (wanted === P.tickMs) return;
+  clearInterval(P.timer);
+  P.timer = 0;
+  P.tickMs = wanted;
+  if (wanted > 0) P.timer = setInterval(tick, wanted);
+}
+
 function paint() {
   const track = current();
   if (!track || (!usingNative() && !P.decks.length)) return;
   const dur = durationSec(), cur = currentTimeSec();
   const bar = $("#pl-progress");
-  bar.max = String(dur || 1);
+  const durStr = String(dur || 1);
+  if (bar.max !== durStr) bar.max = durStr;
   if (!P.dragging) bar.value = String(Math.min(cur, dur || 1));
   const shown = P.dragging ? +bar.value : cur;
-  bar.style.setProperty("--p", dur ? (shown / dur * 100) + "%" : "0%");
+  const pct = dur ? (Math.round(shown / dur * 1000) / 10) + "%" : "0%";
+  if (pct !== P._lastPct) { P._lastPct = pct; bar.style.setProperty("--p", pct); }
   paintArm();
-  $("#pl-cur").textContent = fmt(Math.floor(shown));
-  $("#pl-dur").textContent = fmt(Math.floor(dur));
+  const curText = fmt(Math.floor(shown));
+  if (curText !== P._lastCur) { P._lastCur = curText; $("#pl-cur").textContent = curText; }
+  const durText = fmt(Math.floor(dur));
+  if (durText !== P._lastDur) { P._lastDur = durText; $("#pl-dur").textContent = durText; }
 }
 
 function paintVolume() {
@@ -669,7 +691,7 @@ function tick() {
   if (!usingNative() && el && !el.paused && P.xf === 0) {
     preloadNextForGapless();
   }
-  if (!document.hidden && Date.now() - P.lastSaved > 5000 && isPlaying()) {
+  if (!document.hidden && Date.now() - P.lastSaved > SAVE_INTERVAL_MS && isPlaying()) {
     const snap = snapshot(), snapJson = JSON.stringify(snap);
     P.lastSaved = Date.now();
     if (snapJson !== P.lastSnapJson) { P.lastSnapJson = snapJson; call("save_player", snap); }
@@ -1171,15 +1193,22 @@ const durationText = secs => {
    playlist keeps its own order; the other lists follow the sort chosen. */
 function visibleTracks() {
   const q = P.q.trim().toLocaleLowerCase();
+  const key = `${P.tracksVer}|${L.tab}|${L.open || ""}|${P.sort}|${q}|${P.colVer}`;
+  if (P.visCache && P.visCache.key === key && P.visCache.tracks === P.tracks && P.visCache.len === P.tracks.length) {
+    return P.visCache.list;
+  }
   const base = baseTracks();
   const list = q ? base.filter(t => (t._search || (t._search = `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase())).includes(q)) : [...base];
-  if (L.open) return list;
-  const by = {
-    artist: (a, b) => (!a.artist - !b.artist) || a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title),   // songs without artist go last
-    title: (a, b) => a.title.localeCompare(b.title),
-    recent: (a, b) => b.added - a.added,
-  }[P.sort];
-  return list.sort(by);
+  if (!L.open) {
+    const by = {
+      artist: (a, b) => (!a.artist - !b.artist) || COLLATOR.compare(a.artist || "", b.artist || "") || COLLATOR.compare(a.title || "", b.title || ""),   // songs without artist go last
+      title: (a, b) => COLLATOR.compare(a.title || "", b.title || ""),
+      recent: (a, b) => b.added - a.added,
+    }[P.sort];
+    list.sort(by);
+  }
+  P.visCache = { key, tracks: P.tracks, len: P.tracks.length, list };
+  return list;
 }
 
 const ICON_NEXT = '<svg viewBox="0 0 24 24"><path d="M4 6h11M4 12h6M4 18h6"/><path d="M14 11.5v9l7-4.5z" class="fill"/></svg>';
@@ -1270,10 +1299,10 @@ function paintLibraryMarks() {
   $("#app").classList.toggle("audio-on", isPlaying());
 }
 
-async function loadLibrary() {
-  const r = await call("library_list");
-  if (r.error) return false;
-  P.tracks = r.tracks || [];
+function applyLibraryTracks(tracks) {
+  P.tracks = tracks || [];
+  P.tracksVer++;
+  P.visCache = null;
   P.byId = new Map();
   for (const t of P.tracks) {
     t._search = `${t.title || ""} ${t.artist || ""} ${t.album || ""}`.toLocaleLowerCase();
@@ -1284,12 +1313,39 @@ async function loadLibrary() {
     const oldestKey = P.seen.keys().next().value;
     P.seen.delete(oldestKey);
   }
+}
+
+async function loadLibrary(force = true) {
+  if (!force && !P.libDirty && P.tracks.length && (Date.now() - P.libLoadedAt) < LIB_FRESH_MS) {
+    await loadCollections();
+    return true;
+  }
+  if (!P.tracks.length) {
+    try {
+      const quick = await call("library_quick");
+      if (quick && !quick.error && Array.isArray(quick.tracks) && quick.tracks.length) {
+        applyLibraryTracks(quick.tracks);
+        await loadCollections();
+        if (typeof renderLibrary === "function") renderLibrary();
+      }
+    } catch (e) { /* demo or backend without library_quick falls through to library_list */ }
+  }
+  const r = await call("library_list");
+  if (r.error) return false;
+  applyLibraryTracks(r.tracks || []);
+  P.libLoadedAt = Date.now();
+  P.libDirty = false;
   await loadCollections();
   return true;
 }
 
 async function openLibrary() {
-  if (await loadLibrary()) renderLibrary();
+  const skipRescan = P.tracks.length > 0 && !P.libDirty && (Date.now() - P.libLoadedAt) < LIB_FRESH_MS;
+  if (skipRescan) {
+    renderLibrary();
+    return;
+  }
+  if (await loadLibrary(true)) renderLibrary();
 }
 
 /* ---------- the small menu of a song, the confirmation dialog, and deleting ---------- */
@@ -1516,7 +1572,10 @@ function wireBar() {
     const inside = ev.composedPath().some(n => n.classList && (n.classList.contains("pl-panel") || n.id === "pl-queue" || n.id === "pl-eq"));
     if (!inside) closePanels();
   });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && isPlaying()) loopSpectrum(); });
+  document.addEventListener("visibilitychange", () => {
+    syncTickTimer();
+    if (!document.hidden && isPlaying()) { paint(); loopSpectrum(); }
+  });
   addEventListener("pagehide", () => { call("save_player", snapshot()); });
 }
 
@@ -1551,8 +1610,8 @@ const Player = {
       const live = window.NativePlayer.state();
       if (live && live.has) P.nativeState = { ...P.nativeState, ...live, updatedAt: Date.now() };
     }
-    P.timer = setInterval(tick, TICK);
-    if (await loadLibrary()) {
+    syncTickTimer();
+    if (await loadLibrary(true)) {
       if (usingNative() && P.nativeState.has && P.nativeState.id && trackOf(P.nativeState.id)) {
         const saved = await call("get_player");
         const ids = Array.isArray(saved.queue) ? saved.queue.filter(id => typeof id === "string" && trackOf(id)) : [];
@@ -1566,7 +1625,7 @@ const Player = {
     P.ready = true;
   },
   open: openLibrary,
-  refresh: loadLibrary,            // for the picker of "Completar etiquetas"
+  refresh: () => { P.libDirty = true; return loadLibrary(true); },            // for the picker of "Completar etiquetas"
   tracks: () => P.tracks,
   release: releaseFile,
 };

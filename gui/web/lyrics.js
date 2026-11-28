@@ -1,6 +1,6 @@
 /* The lyrics screen: a panel over the whole window, with the line being sung lit and following the song. Click a line to jump there.
    The lyrics come from the backend (LRCLIB, kept on disk); the user can paste their own. */
-const LY = { open: false, id: "", data: null, lines: [], at: -1, timer: 0, userScrolled: 0, editing: false, asking: 0, picking: false };
+const LY = { open: false, id: "", data: null, lines: [], lineEls: [], at: -1, timer: 0, userScrolled: 0, editing: false, asking: 0, picking: false };
 const lyricOffset = () => (LY.data && LY.data.ok && LY.data.offset) || 0;
 const lyricScale = () => (LY.data && LY.data.ok && LY.data.scale) || 1;
 // a line sung at second t of the lyrics sounds at second t * scale + offset of the file (scale: the lyrics may run faster than the song)
@@ -8,6 +8,13 @@ const lyricToAudio = t => t * lyricScale() + lyricOffset();
 const audioToLyric = a => (a - lyricOffset()) / lyricScale();
 
 const lyricsPanel = () => $("#lyrics");
+
+function syncLyricsTimer() {
+  clearInterval(LY.timer);
+  LY.timer = 0;
+  const active = LY.open && LY.lines.length && !document.hidden && (typeof isPlaying !== "function" || isPlaying());
+  if (active) LY.timer = setInterval(tickLyrics, 180);
+}
 
 function openLyrics() {
   if (!current()) return;
@@ -17,15 +24,14 @@ function openLyrics() {
   fitLyrics();
   $("#pl-lyrics").setAttribute("aria-pressed", "true");
   loadLyrics(true);
-  clearInterval(LY.timer);
-  LY.timer = setInterval(tickLyrics, 120);
+  syncLyricsTimer();
   requestAnimationFrame(() => $("#ly-close").focus({ preventScroll: true }));
 }
 
 function closeLyrics() {
   if (!LY.open) return;
-  LY.open = false; LY.editing = false; LY.picking = false; LY.anchor = null;
-  clearInterval(LY.timer);
+  LY.open = false; LY.editing = false; LY.picking = false; LY.anchor = null; LY.lineEls = [];
+  syncLyricsTimer();
   lyricsPanel().classList.add("hidden");
   $("#pl-lyrics").setAttribute("aria-pressed", "false");
 }
@@ -72,23 +78,27 @@ function paintLyrics() {
   if (!more.hidden) { more.textContent = `Otra versión ${d.version + 1}/${d.versions}`; more.title = d.label ? `Esta letra viene de: ${d.label}. Clic para probar la siguiente.` : "Probar la siguiente versión de la letra"; }
   paintLyricOffset();
   if (!d || !d.ok) {
-    LY.lines = []; LY.at = -1;
+    LY.lines = []; LY.lineEls = []; LY.at = -1;
     const none = d && d.none;
     body.innerHTML = `<div class="ly-note"><h3>${none ? "Sin letra todavía" : "No pude traer la letra"}</h3>
       <p class="muted">${esc((d && d.error) || "")}</p>
       <div class="btn-row">${none ? "" : '<button class="btn" id="ly-retry" type="button">Reintentar</button>'}<button class="btn primary" id="ly-paste" type="button">Pegar mi letra</button></div></div>`;
     const retry = $("#ly-retry"); if (retry) retry.onclick = () => loadLyrics(true);
     $("#ly-paste").onclick = editLyrics;
+    syncLyricsTimer();
     return;
   }
   if (d.synced.length) {
     LY.lines = d.synced;
     body.innerHTML = '<div class="ly-pad"></div>' + d.synced.map(([t, line], i) => `<div class="ly-line${line ? "" : " gap"}" data-i="${i}" data-t="${t}" tabindex="-1">${esc(line) || "♪"}</div>`).join("") + '<div class="ly-pad"></div>';
+    LY.lineEls = $$(".ly-line", body);
     LY.at = -1;
+    syncLyricsTimer();
     tickLyrics(true);
   } else {
-    LY.lines = []; LY.at = -1;
+    LY.lines = []; LY.lineEls = []; LY.at = -1;
     body.innerHTML = `<pre class="ly-plain">${esc(d.plain)}</pre><p class="ly-hint muted small">Esta letra no trae tiempos, así que no se mueve sola.</p>`;
+    syncLyricsTimer();
   }
 }
 
@@ -103,11 +113,11 @@ function lyricLineAt(second) {
 }
 
 function tickLyrics(jump) {
-  if (!LY.open || !LY.lines.length) return;
+  if (!LY.open || !LY.lines.length || (document.hidden && jump !== true)) return;
   const nowSec = typeof currentTimeSec === "function" ? currentTimeSec() : (P.decks.length ? deck().el.currentTime : 0);
   const at = lyricLineAt(audioToLyric(nowSec + .15));     // a hair early: the eye reads before the ear is done
   if (at === LY.at && jump !== true) return;
-  const lines = $$(".ly-line", $("#ly-body"));
+  const lines = LY.lineEls.length === LY.lines.length ? LY.lineEls : (LY.lineEls = $$(".ly-line", $("#ly-body")));
   lines.forEach((el, i) => { el.classList.toggle("on", i === at); el.classList.toggle("past", i < at); });
   LY.at = at;
   const el = lines[Math.max(at, 0)], box = $("#ly-body");
@@ -245,4 +255,8 @@ function wireLyrics() {
     ev.preventDefault(); ev.stopPropagation(); closeLyrics();
   }, true);
   addEventListener("resize", () => { if (LY.open) fitLyrics(); });
+  document.addEventListener("visibilitychange", () => {
+    syncLyricsTimer();
+    if (!document.hidden && LY.open) tickLyrics(true);
+  });
 }
