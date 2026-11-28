@@ -108,6 +108,11 @@ class WebActivity : Activity() {
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (request.url.host == WebViewAssetLoader.DEFAULT_DOMAIN) return false
+                    val scheme = request.url.scheme?.lowercase()
+                    if (scheme != "https" && scheme != "http") {
+                        Log.w("BurdamixWeb", "Blocked unsafe URL scheme: $scheme")
+                        return true
+                    }
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
                     return true
                 }
