@@ -64,6 +64,7 @@ class ITunes:
             track_id=str(item.get("trackId") or ""),
             cover_urls=(artwork(art, 1000),) if art else (),
             thumb_url=artwork(art, 300),
+            preview_url=item.get("previewUrl") or "",
         )
 
     def search(self, title, artist=None, limit=10):

@@ -45,6 +45,7 @@ class Deezer:
                 track_id=str(item.get("id") or ""),
                 cover_urls=tuple(u for u in (album.get("cover_xl"), album.get("cover_big")) if u),
                 thumb_url=album.get("cover_medium") or album.get("cover_big") or "",
+                preview_url=item.get("preview") or "",
             )
             info.album_artist = info.artist
             if position < DETAILED_RESULTS:
