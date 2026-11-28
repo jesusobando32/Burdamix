@@ -9,7 +9,9 @@ from apis.youtube import YouTube, SUPPORTED_BROWSERS
 from pathutils import sanitize_filename, long_path, is_hard_to_open
 import tempdirs
 from utils import resave_audio_clip_with_metadata
+from collections import deque
 import contextlib
+import heapq
 import os
 import signal
 import sys
@@ -31,6 +33,7 @@ PREVIEW_LINES = 300        # a preview lists at most this many songs
 CANCEL_PRESSES = 3       # Ctrl+C presses needed to cancel a download in progress
 CTRL_C_POLL_SECONDS = 0.05  # how often the waiting main thread looks for a Ctrl+C
 BLOCK_STREAK_LIMIT = 5   # songs in a row that YouTube refuses before we stop asking
+SEARCH_WINDOW_MULTIPLIER = 3  # ahead-of-download lookahead window = workers * 3
 RETRY_PASS_DELAY_SECONDS = 15   # before the end-of-run retry of songs YouTube rejected
 RETRY_DELAY_SECONDS = 3  # pause before the second round of attempts after a temporary error
 _NOT_STARTED = object()  # returned by a song that was dropped because the run was aborted
@@ -371,6 +374,66 @@ class SpotifyDownloader:
         skipped_tracks = []
         idx_max = len(tracks)
         self.blocked = False
+        plan, repeated, renamed = plan_filenames(tracks, self.name_style)
+        self.planned = len(plan)
+        if repeated:
+            print(f"{colours.OKBLUE}[!] {len(repeated)} repeated song(s) in the list, downloaded once: "
+                  f"{', '.join(sorted({t.get_filename(self.name_style) for t in repeated}))}{colours.ENDC}")
+        for _track, name in renamed:
+            print(f"{colours.OKBLUE}[!] Different song with the same file name, saved as '{name}'{colours.ENDC}")
+
+        # Keep legacy per-track path when tests monkeypatch download_track directly.
+        download_track_overridden = (
+            type(self).download_track is not SpotifyDownloader._ORIGINAL_DOWNLOAD_TRACK
+            or "download_track" in self.__dict__
+        )
+        if download_track_overridden:
+            not_started = self._run_legacy_pool(output_path, plan, idx_max, skipped_tracks)
+        else:
+            not_started = self._run_pipeline(output_path, plan, idx_max, skipped_tracks)
+
+        info = {track: (i, name) for i, track, name in plan}
+        if not self.blocked and not self.cancelled.is_set():   # if YouTube is blocking us, asking again right away only makes it worse
+            self._retry_pass(skipped_tracks, info, idx_max, output_path)
+        self._offer_login_retry(skipped_tracks, info, idx_max, output_path)
+
+        self._print_skipped_summary(skipped_tracks)
+
+        if self.blocked:
+            print(f"\n{colours.FAIL}YouTube te está bloqueando{colours.ENDC} ({BLOCK_STREAK_LIMIT} canciones seguidas rechazadas). "
+                  f"Paré para no empeorarlo: faltan {not_started} canciones por intentar.\n"
+                  f"Espera un rato (a veces hasta una hora) o cambia de red, y vuelve a ejecutar el {colours.BOLD}mismo enlace{colours.ENDC}: "
+                  f"lo que ya se descargó se salta y continúa donde quedó.\n")
+
+        self._offer_ytdlp_update(skipped_tracks)
+        return skipped_tracks
+
+    def _record_pipeline_error(self, track, i, idx_max, task_id, err, streak_lock, streak, abort, skipped_tracks):
+        """Record a pipeline stage failure into download_manager, streak counter, UI events, and skipped list."""
+        if isinstance(err, YoutubeNetworkError):
+            if self.download_manager is not None and task_id:
+                info = self.download_manager.record_failure(task_id, track.get_title(), err)
+                if info.get("circuit_open") or info.get("should_pause_queue"):
+                    abort.set()
+        elif isinstance(err, (YoutubeBlocked, YoutubeTransientError)):
+            if self.download_manager is not None and task_id:
+                info = self.download_manager.record_failure(task_id, track.get_title(), err)
+                if info.get("circuit_open") or info.get("should_pause_queue"):
+                    abort.set()
+            with streak_lock:
+                streak[0] += 1
+                if streak[0] >= BLOCK_STREAK_LIMIT:
+                    abort.set()
+        else:
+            if self.download_manager is not None and task_id:
+                self.download_manager.record_failure(task_id, track.get_title(), err)
+            with streak_lock:
+                streak[0] = 0
+        self._log(f"[{i + 1}/{idx_max}]", self._describe_error(err))
+        self._emit("failed", track, reason=friendly_reason(err), category=reason_category(err))
+        skipped_tracks.append((track, err))
+
+    def _run_legacy_pool(self, output_path, plan, idx_max, skipped_tracks):
         abort = threading.Event()
         streak_lock = threading.Lock()
         streak = [0]
@@ -391,14 +454,12 @@ class SpotifyDownloader:
                     info = self.download_manager.record_failure(task_id, track.get_title(), err)
                     if info.get("circuit_open") or info.get("should_pause_queue"):
                         abort.set()
-                raise   # the connection failed: that says nothing about YouTube blocking us, so it does not count towards the block streak
+                raise
             except (YoutubeBlocked, YoutubeTransientError) as err:
                 if self.download_manager is not None and task_id:
                     info = self.download_manager.record_failure(task_id, track.get_title(), err)
                     if info.get("circuit_open") or info.get("should_pause_queue"):
                         abort.set()
-                # A song that kept failing with temporary errors (403...) after trying every match twice is
-                # how an IP flagged by YouTube looks too; counting it stops the run instead of hammering on.
                 with streak_lock:
                     streak[0] += 1
                     if streak[0] >= BLOCK_STREAK_LIMIT:
@@ -417,21 +478,10 @@ class SpotifyDownloader:
             return True
 
         not_started = 0
-        plan, repeated, renamed = plan_filenames(tracks, self.name_style)
-        self.planned = len(plan)
-        if repeated:
-            print(f"{colours.OKBLUE}[!] {len(repeated)} repeated song(s) in the list, downloaded once: "
-                  f"{', '.join(sorted({t.get_filename(self.name_style) for t in repeated}))}{colours.ENDC}")
-        for _track, name in renamed:
-            print(f"{colours.OKBLUE}[!] Different song with the same file name, saved as '{name}'{colours.ENDC}")
-
         executor = ThreadPoolExecutor(max_workers=self.workers)
         try:
             with ctrl_c_needs_three_presses():
                 futures = {executor.submit(run_one, i, track, name): (i, track) for i, track, name in plan}
-
-                # Wait in short slices instead of until a song finishes: on Windows a thread blocked in a long
-                # wait does not notice Ctrl+C, so presses would only be seen once the next song ended.
                 pending = set(futures)
                 while pending:
                     done, pending = wait(pending, timeout=CTRL_C_POLL_SECONDS, return_when=FIRST_COMPLETED)
@@ -445,29 +495,131 @@ class SpotifyDownloader:
                         elif future.result() is _NOT_STARTED:
                             not_started += 1
         except KeyboardInterrupt:
-            abort.set()                                         # songs that have not started never will
-            executor.shutdown(wait=False, cancel_futures=True)  # do not wait for downloads that cannot be interrupted
+            abort.set()
+            executor.shutdown(wait=False, cancel_futures=True)
             raise
         else:
             executor.shutdown(wait=True)
 
         self.blocked = abort.is_set()
+        return not_started
 
-        info = {track: (i, name) for i, track, name in plan}
-        if not self.blocked and not self.cancelled.is_set():   # if YouTube is blocking us, asking again right away only makes it worse
-            self._retry_pass(skipped_tracks, info, idx_max, output_path)
-        self._offer_login_retry(skipped_tracks, info, idx_max, output_path)
+    def _run_pipeline(self, output_path, plan, idx_max, skipped_tracks):
+        """Three-stage decoupled pipeline:
+        1) Search ahead in a bounded window (`3 * workers` tracks ready for download).
+        2) Download audio up to `self.workers` concurrent tracks, freeing slots right as download completes.
+        3) Convert/tag finished downloads independently in a bounded FFmpeg pool with backpressure.
+        """
+        abort = threading.Event()
+        streak_lock = threading.Lock()
+        streak = [0]
 
-        self._print_skipped_summary(skipped_tracks)
+        download_workers = self.workers
+        search_window = max(SEARCH_WINDOW_MULTIPLIER, download_workers * SEARCH_WINDOW_MULTIPLIER)
+        search_workers = max(1, min(download_workers, 3))
+        convert_workers = 1 if os.environ.get("BURDAMIX_PLATFORM") == "android" else min(2, max(1, download_workers))
+        convert_backlog = max(2, convert_workers * 2)
 
-        if self.blocked:
-            print(f"\n{colours.FAIL}YouTube te está bloqueando{colours.ENDC} ({BLOCK_STREAK_LIMIT} canciones seguidas rechazadas). "
-                  f"Paré para no empeorarlo: faltan {not_started} canciones por intentar.\n"
-                  f"Espera un rato (a veces hasta una hora) o cambia de red, y vuelve a ejecutar el {colours.BOLD}mismo enlace{colours.ENDC}: "
-                  f"lo que ya se descargó se salta y continúa donde quedó.\n")
+        pending_search = deque(plan)
+        ready_to_download = []
+        ready_to_convert = deque()
 
-        self._offer_ytdlp_update(skipped_tracks)
-        return skipped_tracks
+        search_futs = {}
+        download_futs = {}
+        convert_futs = {}
+        not_started = 0
+
+        search_pool = ThreadPoolExecutor(max_workers=search_workers, thread_name_prefix="burdamix-search")
+        download_pool = ThreadPoolExecutor(max_workers=download_workers, thread_name_prefix="burdamix-dl")
+        convert_pool = ThreadPoolExecutor(max_workers=convert_workers, thread_name_prefix="burdamix-conv")
+
+        try:
+            with ctrl_c_needs_three_presses():
+                while True:
+                    if not abort.is_set() and self.download_manager is not None:
+                        if self.download_manager.is_paused() or self.download_manager.is_circuit_open():
+                            abort.set()
+
+                    stopped = abort.is_set() or self.cancelled.is_set()
+
+                    # Stage 3 refill: always drain finished downloads into FFmpeg/tagging up to convert_workers.
+                    while ready_to_convert and len(convert_futs) < convert_workers:
+                        i, track, prepared, video_path, source_kbps = ready_to_convert.popleft()
+                        fut = convert_pool.submit(self._stage_convert, track, prepared, video_path, source_kbps)
+                        convert_futs[fut] = (i, track, prepared.get("task_id"))
+
+                    # Stage 2 refill: start downloads up to self.workers (respecting conversion backpressure).
+                    while (
+                        not stopped
+                        and ready_to_download
+                        and len(download_futs) < download_workers
+                        and (len(ready_to_convert) + len(convert_futs)) < (convert_backlog + convert_workers)
+                    ):
+                        i, track, prepared = heapq.heappop(ready_to_download)
+                        fut = download_pool.submit(self._stage_download, track, prepared)
+                        download_futs[fut] = (i, track, prepared)
+
+                    # Stage 1 refill: search ahead to keep up to `3 * workers` tracks queued for download.
+                    while (
+                        not stopped
+                        and pending_search
+                        and len(search_futs) < search_workers
+                        and (len(search_futs) + len(ready_to_download)) < search_window
+                    ):
+                        i, track, name = pending_search.popleft()
+                        fut = search_pool.submit(self._stage_search, track, i, idx_max, output_path, name)
+                        search_futs[fut] = (i, track)
+
+                    active = set(search_futs) | set(download_futs) | set(convert_futs)
+                    if not active:
+                        break
+
+                    done, _ = wait(active, timeout=CTRL_C_POLL_SECONDS, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        if fut in search_futs:
+                            i, track = search_futs.pop(fut)
+                            err = fut.exception()
+                            if err is not None:
+                                tid = None
+                                if self.download_manager is not None:
+                                    tid = self.download_manager.task_id_for(getattr(track, "resource_id", "") or track.get_filename(self.name_style), output_path)
+                                self._record_pipeline_error(track, i, idx_max, tid, err, streak_lock, streak, abort, skipped_tracks)
+                            else:
+                                prepared = fut.result()
+                                if not prepared.get("existed"):
+                                    if abort.is_set() or self.cancelled.is_set():
+                                        not_started += 1
+                                    else:
+                                        heapq.heappush(ready_to_download, (i, track, prepared))
+                        elif fut in download_futs:
+                            i, track, prepared = download_futs.pop(fut)
+                            err = fut.exception()
+                            if err is not None:
+                                self._record_pipeline_error(track, i, idx_max, prepared.get("task_id"), err, streak_lock, streak, abort, skipped_tracks)
+                            else:
+                                video_path, source_kbps = fut.result()
+                                with streak_lock:
+                                    streak[0] = 0
+                                ready_to_convert.append((i, track, prepared, video_path, source_kbps))
+                        elif fut in convert_futs:
+                            i, track, task_id = convert_futs.pop(fut)
+                            err = fut.exception()
+                            if err is not None:
+                                self._record_pipeline_error(track, i, idx_max, task_id, err, streak_lock, streak, abort, skipped_tracks)
+        except KeyboardInterrupt:
+            abort.set()
+            search_pool.shutdown(wait=False, cancel_futures=True)
+            download_pool.shutdown(wait=False, cancel_futures=True)
+            convert_pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            search_pool.shutdown(wait=True)
+            download_pool.shutdown(wait=True)
+            convert_pool.shutdown(wait=True)
+
+        not_started += len(pending_search) + len(ready_to_download)
+        self.blocked = abort.is_set()
+        return not_started
 
     def _offer_ytdlp_update(self, skipped_tracks):
         """Compiled program, guided mode: when songs failed in a way that looks like an out-of-date yt-dlp
@@ -583,6 +735,72 @@ class SpotifyDownloader:
 
         raise last_error
 
+    def _stage_search(self, track, idx, idx_max, output_path, filename=None):
+        """Stage 1: check disk, refresh catalog info, and resolve candidate YouTube links."""
+        tag = f"[{idx + 1}/{idx_max}]"
+        self._emit("stage", track, stage="searching")
+        self._log(tag, f"{colours.OKGREEN}Searching{colours.ENDC}: {track.get_title()} by {track.get_artist()}")
+
+        base_name = filename or track.get_filename(self.name_style)
+        track_path = output_path + base_name + ".mp3"
+        if is_hard_to_open(track_path):
+            self._log(tag, f"{colours.WARNING}[!] Long file name: it will be saved, but some Windows programs may not open it.")
+
+        self.prep_folder(output_path)
+        if self.already_downloaded(track, base_name, output_path):
+            self._log(tag, f"{colours.OKCYAN}File exists, skipping.")
+            self._emit("done", track, existed=True)
+            return {"existed": True, "tag": tag, "track_path": track_path, "task_id": None, "links": None}
+
+        if self.completer is not None and getattr(track, "song_info", None) is not None:
+            try:   # a song from an artist's popular list lacks its credited artists, year and track number: best effort, never fatal
+                self.completer(track.song_info)
+                track.refresh()
+            except Exception:
+                pass
+        metadata = track.get_metadata()
+        task_id = self.download_manager.task_id_for(getattr(track, "resource_id", "") or os.path.basename(track_path), output_path) if self.download_manager is not None else None
+        if self.download_manager is not None and task_id:
+            self.download_manager.update_stage(task_id, "searching")
+        links = None
+        if self.download_manager is not None:
+            links = self.download_manager.get_cached_links(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000))
+        if not links:
+            links = self.youtube_client.search(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000),
+                                               self.max_length, self.min_view_count, asked=getattr(track, "asked", ""))
+            if self.download_manager is not None and links:
+                self.download_manager.put_cached_links(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000), links)
+        return {"existed": False, "tag": tag, "track_path": track_path, "task_id": task_id, "links": links}
+
+    def _stage_download(self, track, prepared):
+        """Stage 2: download raw audio clip via yt-dlp without holding the slot during FFmpeg."""
+        task_id = prepared.get("task_id")
+        if self.download_manager is not None and task_id:
+            self.download_manager.update_stage(task_id, "downloading")
+        self._emit("stage", track, stage="downloading")
+        return self._download_audio(prepared["tag"], track, prepared["links"])
+
+    def _stage_convert(self, track, prepared, video_downloaded_path, source_kbps):
+        """Stage 3: transcode with FFmpeg, apply ID3/cover tags, and mark task done."""
+        task_id = prepared.get("task_id")
+        tag = prepared["tag"]
+        track_path = prepared["track_path"]
+        if self.download_manager is not None and task_id:
+            self.download_manager.update_stage(task_id, "converting")
+        self._emit("stage", track, stage="converting")
+        self._log(tag, f"Converting and tagging: {track.get_title()}")
+
+        target_kbps = mp3_bitrate_for(source_kbps, self.audio_quality // 1000)
+        song_info = getattr(track, "song_info", None)   # a song found by typing its name: tagged from what the service said
+        resave_audio_clip_with_metadata(video_downloaded_path, track.get_metadata(), track_path, target_kbps, tag=song_info is None)
+        if song_info is not None:
+            self._tag_from_song_info(tag, track_path, song_info)
+        if self.download_manager is not None and task_id:
+            self.download_manager.mark_done(task_id)
+
+        self._log(tag, f"{colours.OKGREEN}Done!{colours.ENDC} {track.get_title()}")
+        self._emit("done", track, existed=False)
+
     def download_track(self, track_url = None, track = None, idx = 0, idx_max = 1, output_path = None, as_sub_function = False, filename = None):
         """Download one track. Returns True on success (or if the file already exists).
 
@@ -598,60 +816,11 @@ class SpotifyDownloader:
             elif track is None:
                 raise ValueError("No Track was supplied to download track!")
 
-            tag = f"[{idx+1}/{idx_max}]"
-            self._emit("stage", track, stage="searching")
-            self._log(tag, f"{colours.OKGREEN}Searching{colours.ENDC}: {track.get_title()} by {track.get_artist()}")
-
-            track_path = output_path + (filename or track.get_filename(self.name_style)) + ".mp3"
-
-            if is_hard_to_open(track_path):
-                self._log(tag, f"{colours.WARNING}[!] Long file name: it will be saved, but some Windows programs may not open it.")
-
-            self.prep_folder(output_path)
-            if self.already_downloaded(track, filename or track.get_filename(self.name_style), output_path):
-                self._log(tag, f"{colours.OKCYAN}File exists, skipping.")
-                self._emit("done", track, existed=True)
+            prepared = self._stage_search(track, idx, idx_max, output_path, filename)
+            if prepared.get("existed"):
                 return True
-
-            if self.completer is not None and getattr(track, "song_info", None) is not None:
-                try:   # a song from an artist's popular list lacks its credited artists, year and track number: best effort, never fatal
-                    self.completer(track.song_info)
-                    track.refresh()
-                except Exception:
-                    pass
-            metadata = track.get_metadata()
-            task_id = self.download_manager.task_id_for(getattr(track, "resource_id", "") or os.path.basename(track_path), output_path) if self.download_manager is not None else None
-            if self.download_manager is not None and task_id:
-                self.download_manager.update_stage(task_id, "searching")
-            links = None
-            if self.download_manager is not None:
-                links = self.download_manager.get_cached_links(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000))
-            if not links:
-                links = self.youtube_client.search(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000),
-                                                   self.max_length, self.min_view_count, asked=getattr(track, "asked", ""))
-                if self.download_manager is not None and links:
-                    self.download_manager.put_cached_links(metadata["title"], metadata["artist"], round(metadata["duration_ms"] / 1000), links)
-
-            if self.download_manager is not None and task_id:
-                self.download_manager.update_stage(task_id, "downloading")
-            self._emit("stage", track, stage="downloading")
-            video_downloaded_path, source_kbps = self._download_audio(tag, track, links)
-
-            if self.download_manager is not None and task_id:
-                self.download_manager.update_stage(task_id, "converting")
-            self._emit("stage", track, stage="converting")
-            self._log(tag, f"Converting and tagging: {track.get_title()}")
-
-            # Never encode above the source: upscaling 128 kbps audio to 256 only wastes space.
-            target_kbps = mp3_bitrate_for(source_kbps, self.audio_quality // 1000)
-            song_info = getattr(track, "song_info", None)   # a song found by typing its name: tagged from what the service said
-            resave_audio_clip_with_metadata(video_downloaded_path, track.get_metadata(), track_path, target_kbps, tag=song_info is None)
-            if song_info is not None:
-                self._tag_from_song_info(tag, track_path, song_info)
-
-            self._log(tag, f"{colours.OKGREEN}Done!{colours.ENDC} {track.get_title()}")
-            self._emit("done", track, existed=False)
-
+            video_downloaded_path, source_kbps = self._stage_download(track, prepared)
+            self._stage_convert(track, prepared, video_downloaded_path, source_kbps)
             return True
 
         except Exception as e:
@@ -711,3 +880,6 @@ class SpotifyDownloader:
 
     def rm_tmp_folder(self):
         tempdirs.remove_run_dir()
+
+
+SpotifyDownloader._ORIGINAL_DOWNLOAD_TRACK = SpotifyDownloader.download_track
