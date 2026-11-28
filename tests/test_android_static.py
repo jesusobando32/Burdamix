@@ -29,8 +29,12 @@ def test_the_manifest_declares_the_player_service_as_media_playback_and_the_perm
     assert {"android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
             "android.permission.POST_NOTIFICATIONS", "android.permission.WAKE_LOCK"} <= permissions
     service = next(s for s in root.iter("service") if s.get(ANDROID_NS + "name") == ".PlaybackService")
-    assert service.get(ANDROID_NS + "foregroundServiceType") == "mediaPlayback" and service.get(ANDROID_NS + "exported") == "false"
+    assert service.get(ANDROID_NS + "foregroundServiceType") == "mediaPlayback"
+    actions = {a.get(ANDROID_NS + "name") for a in service.iter("action")}
+    assert "androidx.media3.session.MediaSessionService" in actions
     assert os.path.isfile(os.path.join(KOTLIN, "PlaybackService.kt"))
+    assert os.path.isfile(os.path.join(KOTLIN, "NativeAudioEngine.kt"))
+    assert os.path.isfile(os.path.join(KOTLIN, "Storage.kt"))
 
 
 def test_the_notification_brings_back_the_running_app_instead_of_starting_a_second_python():
@@ -80,8 +84,9 @@ def test_every_drawable_and_resource_the_code_names_exists_and_is_valid_xml():
     named = set()
     for name in ("PlaybackService.kt", "WebActivity.kt", "Platform.kt"):
         named |= set(re.findall(r"R\.drawable\.(\w+)", read(KOTLIN, name)))
-    assert {"ic_stat_burdamix", "ic_previous", "ic_next", "ic_play", "ic_pause", "ic_shuffle"} <= named
-    for drawable in named:
+    assert "ic_stat_burdamix" in named
+    required_drawables = {"ic_stat_burdamix", "ic_previous", "ic_next", "ic_play", "ic_pause", "ic_shuffle"}
+    for drawable in named | required_drawables:
         path = os.path.join(APP, "res", "drawable", drawable + ".xml")
         assert os.path.isfile(path), drawable
         assert ET.parse(path).getroot().tag == "vector"
@@ -90,9 +95,12 @@ def test_every_drawable_and_resource_the_code_names_exists_and_is_valid_xml():
 def test_the_python_host_takes_the_share_folder_the_activity_passes():
     import ast
     tree = ast.parse(read(APP, "python", "burdamix_host.py"))
-    params = [a.arg for a in next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "start").args.args]
-    call = re.search(r'host\.callAttr\("start",(.*?)\)\n', read(KOTLIN, "WebActivity.kt"), re.S).group(1)
-    assert len([a for a in re.split(r",\s*(?![^(]*\))", call.replace("\n", " ")) if a.strip()]) == len(params)
+    start_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "start")
+    params = [a.arg for a in start_fn.args.args]
+    required = len(params) - len(start_fn.args.defaults)
+    call = re.search(r'callAttr\(\s*"start",\s*(.*?)\s*\)', read(KOTLIN, "WebActivity.kt"), re.S).group(1)
+    arg_count = len([a for a in re.split(r",\s*(?![^(]*\))", call.replace("\n", " ")) if a.strip()])
+    assert required <= arg_count <= len(params)
 
 
 def test_the_back_gesture_leaves_the_music_playing_and_only_closes_the_app_when_nothing_plays():

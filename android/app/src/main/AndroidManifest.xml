@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- PyApplication starts Chaquopy's Python once per process. -->
     <application
@@ -23,6 +26,7 @@
         <!-- singleTask: tapping the notification brings the running app back instead of starting a second one (and a second Python). -->
         <activity
             android:name=".WebActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
@@ -32,11 +36,15 @@
             </intent-filter>
         </activity>
 
-        <!-- The player's notification, lock screen controls and headset buttons (PlaybackService.kt). It plays nothing itself. -->
+        <!-- The player's notification, lock screen controls and headset buttons (PlaybackService.kt). Runs Media3 ExoPlayer independently of Activity lifecycle. -->
         <service
             android:name=".PlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
         <!-- Hands the cards of shared playlists (only the cache folder "share") to the share sheet. -->
         <provider
