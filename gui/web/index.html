@@ -307,6 +307,53 @@
           <button class="btn" id="set-update">Buscar actualización</button>
         </div>
 
+        <div class="card setting diag-card" id="diag-card">
+          <div class="diag-main">
+            <div class="diag-head">
+              <h2 class="h3">Motor de descargas</h2>
+              <span class="badge" id="diag-badge">Sin comprobar</span>
+            </div>
+            <p class="muted" id="diag-summary">Comprueba yt-dlp, FFmpeg, caché y almacenamiento local sin perder tus canciones ni listas.</p>
+            <div class="btn-row diag-actions">
+              <button class="btn" id="diag-run" type="button">Diagnosticar motor</button>
+              <button class="btn primary" id="diag-repair" type="button">Reparar motor de descargas</button>
+              <button class="btn" id="diag-clear-cache" type="button">Limpiar caché de yt-dlp</button>
+              <button class="btn" id="diag-check-updates" type="button">Comprobar actualizaciones</button>
+            </div>
+            <details class="diag-details" id="diag-details">
+              <summary>Detalles técnicos</summary>
+              <div id="diag-tech" class="muted small">Pulsa «Diagnosticar motor» para inspeccionar el estado completo.</div>
+            </details>
+          </div>
+        </div>
+
+        <div class="card setting diag-card hidden" id="trash-card">
+          <div class="diag-main">
+            <div class="diag-head">
+              <h2 class="h3">Papelera de Burdamix (30 días)</h2>
+              <span class="badge" id="trash-count">0 elementos</span>
+            </div>
+            <p class="muted" id="trash-summary">Las canciones eliminadas aquí se conservan hasta 30 días antes de borrarse definitivamente.</p>
+            <div class="btn-row diag-actions">
+              <button class="btn" id="trash-restore" type="button">Restaurar todo</button>
+              <button class="btn danger" id="trash-empty" type="button">Vaciar papelera</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card setting diag-card hidden" id="storage-card">
+          <div class="diag-main">
+            <div class="diag-head">
+              <h2 class="h3">Almacenamiento público (Música/Burdamix)</h2>
+              <span class="badge warn" id="storage-badge">Migración disponible</span>
+            </div>
+            <p class="muted" id="storage-summary">Hay canciones guardadas en la carpeta privada anterior que podrían perderse si desinstalas la app.</p>
+            <div class="btn-row diag-actions">
+              <button class="btn primary" id="storage-migrate" type="button">Migrar canciones a Música/Burdamix</button>
+            </div>
+          </div>
+        </div>
+
         <p class="muted small about" id="about"></p>
       </div>
     </section>
@@ -417,6 +464,7 @@
 <script src="android.js"></script>
 <script src="fx.js"></script>
 <script src="net.js"></script>
+<script src="virtual.js"></script>
 <script src="tags.js"></script>
 <script src="player.js"></script>
 <script src="crate.js"></script>

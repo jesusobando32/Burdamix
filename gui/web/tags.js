@@ -2,7 +2,7 @@
 /* "Completar etiquetas": pick audio files, look their songs up, choose the right one, see what will change, write it.
    Uses the helpers of app.js ($, esc, call, toast, show, plural); the program side is Api.tags_* in gui/backend.py. */
 
-const T = { files: [], running: false, applying: false, confirm: false, jobTotal: 0, jobDone: 0, wiredOnce: false };
+const T = { files: [], running: false, applying: false, paused: false, confirm: false, jobTotal: 0, jobDone: 0, batch: 0, totalBatches: 0, wiredOnce: false, pickVirtual: null, pendingChecked: false };
 
 const TAG_STATUS = {
   pending: ["Sin buscar", ""], queued: ["En cola", "busy"], searching: ["Buscando…", "busy"],
@@ -138,8 +138,12 @@ function renderTagBar() {
   const sure = T.files.filter(f => f.status === "sure" && f.include && f.candidates.length);
   if (T.running || T.applying) {
     const pct = T.jobTotal ? Math.round(T.jobDone / T.jobTotal * 100) : 0;
-    bar.innerHTML = `<div class="grow"><b>${T.applying ? "Escribiendo" : "Buscando"}</b> · ${T.jobDone} de ${T.jobTotal}
-      <div class="progress"><i style="width:${pct}%"></i></div></div><button class="btn danger" data-act="cancel">Cancelar</button>`;
+    const batchTxt = T.totalBatches > 1 ? ` · Lote ${Math.max(1, T.batch)}/${T.totalBatches}` : "";
+    const stateTxt = T.paused ? "En pausa" : (T.applying ? "Escribiendo" : "Buscando");
+    bar.innerHTML = `<div class="grow"><b>${stateTxt}</b> · ${T.jobDone} de ${T.jobTotal}${batchTxt}
+      <div class="progress"><i style="width:${pct}%"></i></div></div>
+      <button class="btn" data-act="${T.paused ? "resume" : "pause"}">${T.paused ? "Reanudar" : "Pausar"}</button>
+      <button class="btn danger" data-act="cancel">Cancelar</button>`;
   } else if (T.confirm) {
     const rename = $("#tags-rename").checked;
     bar.innerHTML = `<div class="grow"><b>Se escribirán etiquetas en ${plural(sure.length, "archivo", "archivos")}</b>
@@ -233,7 +237,9 @@ async function onTagsClick(ev) {
 
 async function onBarClick(ev) {
   const act = (ev.target.closest("[data-act]") || {}).dataset && ev.target.closest("[data-act]").dataset.act;
-  if (act === "cancel") { await call("tags_cancel"); toast("Cancelando: termina lo que ya empezó."); }
+  if (act === "pause") { const r = await call("tags_pause"); T.paused = !!r.paused; renderTagBar(); toast("Proceso de etiquetas en pausa."); }
+  else if (act === "resume") { const r = await call("tags_resume"); T.paused = !!r.paused; renderTagBar(); toast("Proceso de etiquetas reanudado."); }
+  else if (act === "cancel") { await call("tags_cancel"); T.paused = false; toast("Cancelando: termina lo que ya empezó."); }
   else if (act === "apply-sure") { T.confirm = true; renderTagBar(); }
   else if (act === "confirm-no") { T.confirm = false; renderTagBar(); }
   else if (act === "confirm-yes") {
@@ -250,8 +256,17 @@ async function onBarClick(ev) {
 /* ---------- news from the program side ---------- */
 function onTagEvent(e) {
   if (e.kind === "dropped") return addPaths(e.paths);
+  if (e.kind === "progress") {
+    T.paused = !!e.paused;
+    if (typeof e.batch === "number") T.batch = e.batch;
+    if (typeof e.total_batches === "number") T.totalBatches = e.total_batches;
+    if (typeof e.processed === "number") T.jobDone = Math.max(T.jobDone, e.processed);
+    renderTagBar();
+    return;
+  }
   if (e.kind === "finished") {
-    T.running = T.applying = false;
+    T.running = T.applying = T.paused = false;
+    T.batch = 0; T.totalBatches = 0;
     if (e.error) toast(e.error, true); else if (e.cancelled) toast("Cancelado.");
     else if (e.job === "apply") toast(e.failed ? `Listo: ${e.done} escritas, ${e.failed} con problemas.` : `Listo: ${plural(e.done, "canción escrita", "canciones escritas")}.`);
     T.files.forEach(f => { if (f.status === "queued" || f.status === "searching") f.status = "pending"; });
@@ -279,6 +294,7 @@ function onTagEvent(e) {
 let tagPolling = false;
 async function pollTagEvents() {
   if (tagPolling) return;
+  if (!T.running && !T.applying && (typeof S === "undefined" || S.view !== "tags" || document.hidden)) return;
   tagPolling = true;
   try {
     const events = await call("get_tag_events");
@@ -292,7 +308,15 @@ const PICK = { chosen: new Set(), filter: "all", q: "" };
 function pickVisible() {
   const q = PICK.q.trim().toLocaleLowerCase();
   return Player.tracks().filter(t => (PICK.filter === "all" || !t.complete)
-    && (!q || `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase().includes(q)));
+    && (!q || (t._search || `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase()).includes(q)));
+}
+
+function pickRowHTML(t) {
+  return `<label class="pick-row${PICK.chosen.has(t.id) ? " on" : ""}" role="listitem">
+      <input type="checkbox" data-id="${esc(t.id)}" ${PICK.chosen.has(t.id) ? "checked" : ""}>
+      <span class="lib-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc((t.title || "♪").trim().charAt(0).toUpperCase())}</span>${coverHTML(t)}</span>
+      <span class="lib-t"><b>${esc(t.title)}</b><span class="muted small">${esc(t.artist || "Artista desconocido")}</span></span>
+      <span class="pick-state ${t.complete ? "good" : "warn"}">${t.complete ? "Completa" : "Incompleta"}</span></label>`;
 }
 
 function renderPicker() {
@@ -300,12 +324,23 @@ function renderPicker() {
   $("#pick-count").textContent = all.length
     ? `${plural(all.length, "canción", "canciones")} · ${gaps ? plural(gaps, "incompleta", "incompletas") : "todas completas"}`
     : "Todavía no hay canciones en tu carpeta de descargas.";
-  $("#pick-list").innerHTML = list.length ? list.map(t => `<label class="pick-row${PICK.chosen.has(t.id) ? " on" : ""}" role="listitem">
-      <input type="checkbox" data-id="${esc(t.id)}" ${PICK.chosen.has(t.id) ? "checked" : ""}>
-      <span class="lib-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc((t.title || "♪").trim().charAt(0).toUpperCase())}</span>${coverHTML(t)}</span>
-      <span class="lib-t"><b>${esc(t.title)}</b><span class="muted small">${esc(t.artist || "Artista desconocido")}</span></span>
-      <span class="pick-state ${t.complete ? "good" : "warn"}">${t.complete ? "Completa" : "Incompleta"}</span></label>`).join("")
-    : `<p class="muted small pick-empty">${all.length ? "Nada coincide con tu búsqueda." : "Aquí aparecerán tus canciones en cuanto bajes alguna."}</p>`;
+  const container = $("#pick-list");
+  if (T.pickVirtual) { T.pickVirtual.destroy(); T.pickVirtual = null; }
+  if (!list.length) {
+    container.innerHTML = `<p class="muted small pick-empty">${all.length ? "Nada coincide con tu búsqueda." : "Aquí aparecerán tus canciones en cuanto bajes alguna."}</p>`;
+  } else if (typeof window.mountVirtualList === "function") {
+    T.pickVirtual = window.mountVirtualList({
+      scroller: container,
+      container,
+      items: list,
+      rowHeight: 54,
+      overscan: 10,
+      threshold: 100,
+      renderRow: pickRowHTML,
+    });
+  } else {
+    container.innerHTML = list.map(pickRowHTML).join("");
+  }
   paintPickCount();
 }
 
@@ -321,6 +356,18 @@ async function openPicker() {
   const alive = new Set(Player.tracks().map(t => t.id));
   PICK.chosen = new Set([...PICK.chosen].filter(id => alive.has(id)));
   renderPicker();
+  pollTagEvents();
+  if (!T.pendingChecked && !T.files.length) {
+    T.pendingChecked = true;
+    const pend = await call("tags_pending");
+    const pendPaths = pend && (pend.paths || (Array.isArray(pend.remaining) ? pend.remaining.map(x => x.path) : []));
+    if (pendPaths && pendPaths.length && typeof toast === "function") {
+      toast(`Quedaron ${pendPaths.length} canciones de etiquetas pendientes. Puedes recargarlas.`, false, {
+        label: "Cargar",
+        run: () => addPaths(pendPaths),
+      });
+    }
+  }
 }
 
 function wirePicker() {

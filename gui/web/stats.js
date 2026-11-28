@@ -12,9 +12,11 @@ function countListening(el) {
   if (LISTEN.id !== track.id) { resetListening(); LISTEN.id = track.id; }
   const dt = LISTEN.last ? Math.min((now - LISTEN.last) / 1000, 1.5) : 0;    // a gap (the window was asleep) is not listening
   LISTEN.last = now;
-  if (el.paused || LISTEN.counted) return;
+  const active = typeof isPlaying === "function" ? isPlaying() : (el && !el.paused);
+  if (!active || LISTEN.counted) return;
   LISTEN.seconds += dt;
-  const need = Math.min(30, Math.max(5, (isFinite(el.duration) ? el.duration : 60) / 2));
+  const dur = typeof durationSec === "function" ? durationSec() : (el && isFinite(el.duration) ? el.duration : 60);
+  const need = Math.min(30, Math.max(5, (dur > 0 ? dur : 60) / 2));
   if (LISTEN.seconds >= need) { LISTEN.counted = true; call("stats_play", track.id, Math.round(LISTEN.seconds)); }
 }
 

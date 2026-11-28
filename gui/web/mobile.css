@@ -250,6 +250,8 @@
   /* the rest of the views keep their phone rules (crate.css, player.css); the lists need the touch size */
   .lib-row { min-height: 56px; }
   .nav-ind { display: none; }
+  .diag-actions .btn { min-height: 44px; flex: 1 1 auto; white-space: normal; line-height: 1.2; padding: 8px 12px; }
+  .lib-act .icon-btn[data-act="more"], .lib-row .heart { min-width: 40px; min-height: 40px; }
 }
 
 @media (max-width: 760px) and (prefers-reduced-motion: reduce) {

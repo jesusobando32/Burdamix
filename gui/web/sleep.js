@@ -34,7 +34,11 @@ function stopSleep(say = true) {
 // the seconds left: of the timer, or of the song when the timer waits for its end
 function sleepLeft() {
   if (SL.mode === "time") return Math.max(0, (SL.endAt - Date.now()) / 1000);
-  if (SL.mode === "song" && P.decks.length) { const el = deck().el; return isFinite(el.duration) ? Math.max(0, el.duration - el.currentTime) : Infinity; }
+  if (SL.mode === "song") {
+    const dur = typeof durationSec === "function" ? durationSec() : 0;
+    const cur = typeof currentTimeSec === "function" ? currentTimeSec() : 0;
+    return dur > 0 ? Math.max(0, dur - cur) : Infinity;
+  }
   return Infinity;
 }
 
@@ -49,7 +53,7 @@ function tickSleep() {
 
 function finishSleep() {
   stopSleep(false);
-  if (P.decks.length && isPlaying()) toggle();
+  if (isPlaying()) toggle();
   P.fade = 1; applyVolume();       // the next play starts at the volume the user set
   toast("Temporizador: música en pausa. Que descanses.");
 }
