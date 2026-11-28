@@ -302,6 +302,26 @@
         </div>
 
         <div class="card setting">
+          <div><h2 class="h3">Descargar letras automáticamente</h2><p class="muted">Guarda la letra sincronizada en segundo plano al terminar cada descarga para tenerla lista sin internet.</p></div>
+          <label class="switch"><input id="set-auto-lyrics" type="checkbox"><span></span></label>
+        </div>
+
+        <div class="card setting">
+          <div><h2 class="h3">Normalizar volumen</h2><p class="muted">Nivela automáticamente canciones muy altas o muy bajas al reproducir (desactivado por defecto).</p></div>
+          <label class="switch"><input id="set-normalize" type="checkbox"><span></span></label>
+        </div>
+
+        <div class="card setting android-only" id="haptics-card">
+          <div><h2 class="h3">Vibración táctil sutil</h2><p class="muted">Pequeña respuesta al pulsar Me gusta, cambiar de pista o usar gestos deslizantes.</p></div>
+          <label class="switch"><input id="set-haptics" type="checkbox" checked><span></span></label>
+        </div>
+
+        <div class="card setting android-only" id="battery-card">
+          <div><h2 class="h3">Energía en segundo plano</h2><p class="muted" id="battery-summary">Permite que Burdamix siga descargando sin que el teléfono congele la app al salir.</p></div>
+          <button class="btn" id="set-battery-btn" type="button">Sin restricciones</button>
+        </div>
+
+        <div class="card setting">
           <div><h2 class="h3">Usar mi sesión de YouTube</h2>
             <p class="muted">Solo si YouTube pide iniciar sesión (videos para mayores de edad). Lee la sesión que ya tienes abierta en ese navegador; no se guarda ni se envía a ningún sitio. Ciérralo antes de bajar.</p></div>
           <select id="set-browser"></select>
@@ -356,6 +376,36 @@
             <div class="btn-row diag-actions">
               <button class="btn primary" id="storage-migrate" type="button">Migrar canciones a Música/Burdamix</button>
             </div>
+          </div>
+        </div>
+
+        <div class="card setting diag-card" id="backup-card">
+          <div class="diag-main">
+            <div class="diag-head">
+              <h2 class="h3">Copia y migración de perfil</h2>
+              <span class="badge" id="backup-badge">JSON portable</span>
+            </div>
+            <p class="muted">Exporta o fusiona tus Me gusta, playlists, listas inteligentes, estadísticas, letras y ajustes entre Windows y Android.</p>
+            <div class="btn-row diag-actions">
+              <button class="btn" id="profile-export" type="button">Exportar perfil</button>
+              <button class="btn primary" id="profile-import" type="button">Importar y fusionar…</button>
+              <input id="profile-file" type="file" accept=".json,application/json" hidden>
+            </div>
+          </div>
+        </div>
+
+        <div class="card setting diag-card" id="dup-card">
+          <div class="diag-main">
+            <div class="diag-head">
+              <h2 class="h3">Detector de canciones duplicadas</h2>
+              <span class="badge" id="dup-badge">Sin analizar</span>
+            </div>
+            <p class="muted" id="dup-summary">Encuentra copias repetidas de la misma canción y envía las sobrantes a la papelera conservando Me gusta y playlists.</p>
+            <div class="btn-row diag-actions">
+              <button class="btn" id="dup-scan" type="button">Buscar duplicados</button>
+              <button class="btn danger hidden" id="dup-clean" type="button">Enviar copias a papelera</button>
+            </div>
+            <div id="dup-list" class="dup-list"></div>
           </div>
         </div>
 
