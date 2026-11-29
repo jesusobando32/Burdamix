@@ -29,24 +29,25 @@ jobs:
       - name: Build Burdamix.exe and portable ZIP
         run: |
           python -m PyInstaller Burdamix.spec --noconfirm --distpath build_out\dist --workpath build_out\work
-          type nul > build_out\dist\Burdamix\portable.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType File -Path build_out\dist\Burdamix\portable.txt -Force | Out-Null
           tar.exe -a -c -f build_out\Burdamix-portable.zip -C build_out\dist Burdamix
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Inno Setup installer
-        shell: cmd
         run: |
-          set "ISCC="
-          for %%P in ("%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" "%ProgramFiles%\Inno Setup 6\ISCC.exe") do (
-            if exist %%P set "ISCC=%%~P"
-          )
-          if not defined ISCC (
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
             choco install innosetup -y
-            set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
-          )
-          set "VER=${{ github.ref_name }}"
-          if "%VER:~0,1%"=="v" set "VER=%VER:~1%"
-          if "%VER%"=="" set "VER=0.7.0"
-          "%ISCC%" /DAppVersion="%VER%" installer.iss
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $ver = "${{ github.ref_name }}" -replace '^v', ''
+          if ($ver -notmatch '^\d+\.\d+') { $ver = '0.7.0' }
+          & $iscc "/DAppVersion=$ver" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
         with:
