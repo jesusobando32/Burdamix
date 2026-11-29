@@ -25,7 +25,7 @@ class colours:
     SPOTIFYGREEN = '\033[38;2;30;215;96m' if supports_24bit_color() else '\033[92m'
 
 
-APP_VERSION = "0.7.1"
+APP_VERSION = "0.7.2"
 # How a downloaded song's file is named. The artist is always written inside the tags too, so a name with only the title loses nothing.
 NAME_STYLES = {"artist_title": "Artista - Título", "title_artist": "Título - Artista", "title": "Solo el título"}
 DEFAULT_NAME_STYLE = "artist_title"
