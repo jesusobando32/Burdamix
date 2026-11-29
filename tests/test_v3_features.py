@@ -171,7 +171,7 @@ def test_download_queue_pause_reorder_list_failed_and_batch(tmp_path, monkeypatc
         dm.close()
 
 
-def test_preview_text_batch_and_tags_incomplete_library(tmp_path, monkeypatch):
+def test_tags_incomplete_library(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     dl_dir = tmp_path / "music"
     data_dir.mkdir()
@@ -181,23 +181,11 @@ def test_preview_text_batch_and_tags_incomplete_library(tmp_path, monkeypatch):
     monkeypatch.setattr(const, "data_dir", lambda: str(data_dir))
     monkeypatch.setattr(const, "DOWNLOADS_DIR", str(dl_dir))
 
-    from apis.song_info import SongInfo
-    monkeypatch.setattr(
-        backend,
-        "search_songs",
-        lambda q, _n=1: ([SongInfo(source="deezer", title=q, artist="Demo", album="Alb", duration=180, track_id=f"id_{q}")], []),
-    )
-
     api = backend.Api()
     try:
         api.library_list()
         inc = api.tags_incomplete_library()
         assert any(p.endswith("incomplete.mp3") for p in inc)
-
-        batch = api.preview_text_batch("1. Feid - Normal\n- Mora - Tuyo\n")
-        assert batch["kind"] == "batch"
-        assert batch["total"] == 2
-        assert len(batch["preselect"]) == 2
     finally:
         api._media.stop()
         api._library.close()

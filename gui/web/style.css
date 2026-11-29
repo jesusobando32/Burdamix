@@ -697,7 +697,7 @@ body:has(#remote-bar:not(.hidden)) #toasts { bottom: 148px; }
 .extra-folder-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); font-size: 13px; min-width: 0; max-width: 100%; }
 .extra-folder-row span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
-  .preview-btn, #lib-tools-btn, #pl-devices, #batch-btn, #tags-scan-incomplete { min-width: 42px; min-height: 42px; }
+  .preview-btn, #lib-tools-btn, #pl-devices, #tags-scan-incomplete { min-width: 42px; min-height: 42px; }
   .update-banner { left: 12px; right: 12px; top: calc(var(--sat, 0px) + 8px); }
   body:has(#offline.on) .update-banner { top: calc(var(--sat, 0px) + 56px); }
   .remote-bar { bottom: calc(var(--sab, 0px) + 148px); max-width: calc(100vw - 24px); border-radius: 18px; flex-wrap: wrap; justify-content: center; gap: 8px 12px; }

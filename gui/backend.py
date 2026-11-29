@@ -893,69 +893,6 @@ class Api:
             return {"error": "Escribe un número mayor que 0."}
         return self._preview("liked", None, last)
 
-    def preview_text_batch(self, raw_text):
-        """Parse multi-line song list (`Artist - Title` or query lines) and build a batch preview."""
-        if self._busy:
-            return {"error": "Hay una descarga en curso. Espera a que termine o cancélala."}
-        if not isinstance(raw_text, str) or not raw_text.strip():
-            return {"error": "Pega al menos una canción por línea."}
-        queries = []
-        seen_q = set()
-        for line in raw_text.splitlines():
-            clean = re.sub(r"^\s*(?:\d+[\.\)\-]\s*|[-*•]+\s*)", "", line).strip()
-            if not clean:
-                continue
-            key = clean.casefold()
-            if key in seen_q:
-                continue
-            seen_q.add(key)
-            queries.append(clean)
-            if len(queries) >= 100:
-                break
-        if not queries:
-            return {"error": "No detecté canciones válidas en esa lista."}
-        self._apply_settings()
-        found_songs = []
-        problems = []
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            futs = [pool.submit(search_songs, q, 1) for q in queries]
-            for q, fut in zip(queries, futs):
-                try:
-                    songs, probs = fut.result()
-                    if songs:
-                        found_songs.append(TextTrack(songs[0], asked=q))
-                    elif probs:
-                        problems.append(f"{q}: {probs[0]}")
-                except Exception:
-                    problems.append(q)
-        if not found_songs:
-            return {"error": "No encontré coincidencias para esa lista."}
-
-        helper = self._make_downloader(spotify=None, youtube=None)
-        output_path = os.path.join(self._downloads_dir(), "tracks") + os.sep
-        plan, repeated, _renamed = plan_filenames(found_songs, self._settings["name_style"])
-        items = []
-        preselect = []
-        for _index, track, name in plan:
-            meta = track.get_metadata()
-            already = helper.already_downloaded(track, name, output_path)
-            if not already:
-                preselect.append(track.resource_id)
-            items.append({
-                "key": track.resource_id, "title": track.get_title(), "artists": track.get_artist(),
-                "album": meta["album"], "seconds": round(meta["duration_ms"] / 1000), "cover": meta["image_url"],
-                "preview_url": getattr(track.song_info, "preview_url", "") or "",
-                "saved": "", "already": already,
-            })
-        tracks = {t.resource_id: t for _i, t, _n in plan}
-        self._show_covers(items, tracks)
-        view = self._new_view(spotify=None, tracks=tracks, output_path=output_path, kind="batch",
-                              infos={k: t.song_info for k, t in tracks.items()})
-        first = items[0] if items else None
-        return {"kind": "batch", "title": f"Lista de texto ({len(items)})", "cover": first["cover"] if first else None,
-                "items": items, "total": len(items), "folder": output_path, "interludes": [],
-                "repeated": repeated, "limited": len(queries) >= 100, "preselect": preselect, "view": view, "cards": []}
-
     def _preview_text(self, text):
         """The songs a name may mean, best first and only the first one marked, with their official data. Needs no account."""
         if self._busy:

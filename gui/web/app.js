@@ -241,7 +241,7 @@ function handlePreview(view, r) {
 }
 
 /* ---------- the list ---------- */
-const KIND = { song: "Canción", album: "Álbum", playlist: "Playlist", liked: "Mis favoritos", search: "Resultados", artist: "Artista", batch: "Lista de texto" };
+const KIND = { song: "Canción", album: "Álbum", playlist: "Playlist", liked: "Mis favoritos", search: "Resultados", artist: "Artista" };
 const KIND_LABEL = { album: "Álbum", ep: "EP", single: "Sencillo", other: "Disco", compilation: "Recopilatorio", live: "En vivo" };
 const STAGE_AT = { queued: 0, searching: 1, downloading: 2, converting: 3 };
 const STATE_TEXT = { queued: "En cola", searching: "Buscando…", downloading: "Descargando…", converting: "Convirtiendo…" };
@@ -549,31 +549,6 @@ async function movePendingItem(key, delta) {
   c.data.items.splice(dst, 0, it);
   await call("download_reorder", c.data.items.map(i => i.key), c.data.view);
   renderResults();
-}
-
-function openBatchDialog() {
-  const dlg = $("#batch-dialog");
-  if (!dlg) return;
-  dlg.innerHTML = `<div class="dialog-card tools-modal-card">
-    <h3>Descargar lista de texto</h3>
-    <p class="muted small">Pega varias canciones, una por línea (ej. <code>Feid - Normal</code>). Hasta 100 líneas.</p>
-    <textarea id="batch-input" rows="8" style="width:100%" spellcheck="false" placeholder="Feid - Normal&#10;Mora - Tuyo&#10;The Weeknd - Blinding Lights"></textarea>
-    <div class="btn-row"><button class="btn" id="batch-cancel" type="button">Cancelar</button><button class="btn primary" id="batch-go" type="button">Buscar todas</button></div>
-  </div>`;
-  dlg.classList.remove("hidden");
-  $("#batch-cancel").onclick = () => dlg.classList.add("hidden");
-  dlg.onclick = ev => { if (ev.target === dlg) dlg.classList.add("hidden"); };
-  $("#batch-go").onclick = async () => {
-    const raw = $("#batch-input").value;
-    if (!raw.trim()) return;
-    dlg.classList.add("hidden");
-    setHero("home", true);
-    clearOther("home");
-    showLoading("home", "Buscando todas las canciones de la lista…");
-    const r = await call("preview_text_batch", raw);
-    handlePreview("home", r);
-  };
-  $("#batch-input").focus();
 }
 
 /* ---------- downloading ---------- */
@@ -1425,7 +1400,6 @@ function demoApi() {
     extra_folders_list: async () => ({ ok: true, folders: [] }),
     extra_folder_add: async p => ({ ok: true, folders: p ? [p] : [] }),
     extra_folder_remove: async () => ({ ok: true, folders: [] }),
-    preview_text_batch: async () => ({ kind: "batch", title: "Lista de texto (2)", cover: null, items: [{ key: "b1", title: "Normal", artists: "Feid", album: "Feliz", seconds: 170, cover: "", saved: "", already: false, preview_url: "" }], total: 1, folder: "C:\\Música\\tracks", interludes: [], repeated: 0, limited: false, preselect: ["b1"], view: "vdemo", cards: [] }),
     download_reorder: async () => ({ ok: true }),
     download_retry_failed_batch: async () => ({ ok: false, error: "Sin fallidas" }),
     download_pause: async () => ({ ok: true, paused: true }),
@@ -1475,7 +1449,7 @@ function init() {
   }, true);
   document.addEventListener("keydown", ev => {
     if (ev.key !== "Escape") return;
-    for (const id of ["wrapped-dialog", "tools-dialog", "batch-dialog", "connect-dialog"]) {
+    for (const id of ["wrapped-dialog", "tools-dialog", "connect-dialog"]) {
       const dlg = document.getElementById(id);
       if (dlg && !dlg.classList.contains("hidden")) {
         ev.preventDefault(); ev.stopPropagation();
@@ -1587,7 +1561,6 @@ function init() {
   $("#trash-restore").onclick = restoreTrash;
   $("#trash-empty").onclick = emptyTrash;
   $("#storage-migrate").onclick = migrateStorage;
-  if ($("#batch-btn")) $("#batch-btn").onclick = openBatchDialog;
   if ($("#extra-folder-add")) $("#extra-folder-add").onclick = async () => {
     const h = window.BurdamixAndroid;
     if (h && typeof h.pickExternalFolder === "function") { h.pickExternalFolder(); return; }
