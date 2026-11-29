@@ -76,7 +76,7 @@ chaquopy {
         pip {
             install("yt-dlp")
             install("yt-dlp-ejs")
-            listOf("flask", "mutagen", "pillow", "requests", "segno", "tekore", "eyed3").forEach { install(it) }
+            listOf("flask", "mutagen", "pillow", "requests", "segno", "eyed3").forEach { install(it) }
         }
     }
 }

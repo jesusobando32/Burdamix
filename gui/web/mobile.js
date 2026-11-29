@@ -131,6 +131,15 @@
     else show(t.dataset.go);
   });
 
+  window.renderStart = renderStart;
+  window.__burdamixPermissionsGranted = () => {
+    if (typeof Player !== "undefined" && typeof Player.refresh === "function") {
+      Player.refresh().then(() => {
+        if (S.view === "start") renderStart();
+        else if (S.view === "library" && typeof renderLibrary === "function") renderLibrary();
+      }).catch(() => {});
+    }
+  };
   /* ---------- the "More" page ---------- */
   const MORE = [
     [ic.heart, "Mis favoritos de Spotify", "Tus «Me gusta» de Spotify para bajarlos", "favorites"],
@@ -163,9 +172,15 @@
   };
 
   /* ---------- the full-screen player ---------- */
+  const EMPTY_IMG = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
   const head = el("div", "mp-head", `<button type="button" class="icon-btn" id="mp-close" aria-label="Cerrar el reproductor">${ic.down}</button>
     <div class="mp-ctx"><small>Reproduciendo desde</small><b id="mp-ctx">Biblioteca</b></div><span></span>`);
-  const stage = el("div", "mp-stage");
+  const stage = el("div", "mp-stage", `<div class="mp-art" id="mp-art">
+    <div class="mp-disc-wrap" aria-hidden="true">
+      <div class="mp-disc" id="mp-disc"><img id="mp-disc-cover" alt="" hidden src="${EMPTY_IMG}"></div>
+    </div>
+    <div class="mp-cover" id="mp-cover-box"><span class="initial" id="mp-initial">♪</span><img id="mp-cover" alt="" hidden src="${EMPTY_IMG}"></div>
+  </div>`);
   const scrim = el("div", "mp-scrim");
   const line = el("i", "mp-line");
   line.setAttribute("aria-hidden", "true"); stage.setAttribute("aria-hidden", "true");
@@ -173,6 +188,28 @@
   player.append(scrim, line);
   const now = q(".pl-now", player);
   now.setAttribute("role", "button"); now.setAttribute("tabindex", "0"); now.setAttribute("aria-label", "Abrir el reproductor");
+
+  function syncFullArt() {
+    const track = typeof current === "function" ? current() : null;
+    const covImg = q("#mp-cover", stage);
+    const discImg = q("#mp-disc-cover", stage);
+    const covBox = q("#mp-cover-box", stage);
+    const initEl = q("#mp-initial", stage);
+    if (!covImg || !discImg || !covBox || !initEl) return;
+    const has = !!(track && track.cover_url);
+    covBox.classList.toggle("ph", !has);
+    if (track && typeof hueOf === "function") covBox.style.setProperty("--h", hueOf(track));
+    initEl.textContent = track && typeof firstGrapheme === "function" ? firstGrapheme(track.title, "♪") : "♪";
+    if (has) {
+      delete covImg.dataset.fallbackDone;
+      delete discImg.dataset.fallbackDone;
+      covImg.src = track.cover_url; covImg.hidden = false;
+      discImg.src = track.cover_url; discImg.hidden = false;
+    } else {
+      covImg.hidden = true; covImg.removeAttribute("src");
+      discImg.hidden = true; discImg.removeAttribute("src");
+    }
+  }
 
   const isFull = () => player.classList.contains("full");
   function fit() {
@@ -185,11 +222,12 @@
     app.style.setProperty("--ms", s.toFixed(3));
     if (top) {
       app.style.setProperty("--mp-ctl", Math.ceil(h - top + 4) + "px");
-      app.style.setProperty("--mt", Math.round(from + Math.max(0, room - 360 * s) / 2) + "px");     // the record sits in the middle of the free space
+      app.style.setProperty("--mt", Math.round(from + Math.max(0, room - 360 * s) / 2) + "px");
     }
   }
   function openFull() {
     if (!mq.matches || isFull() || player.classList.contains("hidden")) return;
+    syncFullArt();
     player.classList.add("full"); app.classList.add("mfull");
     fit(); requestAnimationFrame(fit);
   }
@@ -300,8 +338,10 @@
   const ctx = () => {
     const t = current();
     q("#mp-ctx").textContent = !t ? "Biblioteca" : t.kind === "playlist" ? (t.group || "Playlist") : t.kind === "album" ? (t.album || t.group || "Álbum") : "Biblioteca";
+    syncFullArt();
   };
   new MutationObserver(ctx).observe(q("#pl-title"), { childList: true, characterData: true, subtree: true });
+  new MutationObserver(() => syncFullArt()).observe(q("#pl-cover"), { attributes: true, attributeFilter: ["src", "hidden"] });
   new MutationObserver(() => {
     const p = parseFloat(q("#pl-progress").style.getPropertyValue("--p")) || 0;
     player.style.setProperty("--mp", (p / 100).toFixed(4));
@@ -325,7 +365,7 @@
     for (const [box, cancel] of [["smart-dialog", "#sm-cancel"], ["share-dialog", "#sh-close"], ["import-dialog", "#im-close"]]) {
       if (shown(box)) { q(cancel).click(); return true; }
     }
-    for (const box of ["tools-dialog", "wrapped-dialog", "batch-dialog", "connect-dialog"]) {
+    for (const box of ["tools-dialog", "wrapped-dialog", "connect-dialog"]) {
       if (shown(box)) { document.getElementById(box).classList.add("hidden"); return true; }
     }
     if (LY.open) { if (LY.editing) q("#ly-cancel").click(); else if (LY.picking) stopPicking(); else closeLyrics(); return true; }

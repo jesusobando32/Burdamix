@@ -10,8 +10,9 @@
   #main { width: 100%; }
 
   /* ---------- room for the tab bar and the small player ---------- */
-  .view { padding-bottom: calc(var(--nav-h) + var(--sab) + 14px); }       /* the middle button sticks out of the bar: leave it room */
-  #app.has-player .view { padding-bottom: calc(var(--nav-h) + var(--sab) + 90px); }
+  .view { padding-bottom: calc(var(--nav-h) + var(--sab) + 32px); }       /* the middle button sticks out of the bar: leave it room */
+  #view-home .dock { padding-bottom: 18px; }
+  #app.has-player .view { padding-bottom: calc(var(--nav-h) + var(--sab) + 98px); }
   .page { padding: calc(var(--sat) + 22px) 14px 36px; }
   .lib-head { padding-top: calc(var(--sat) + 22px); }
   .hero.small { padding-top: calc(var(--sat) + 4vh); }
@@ -86,7 +87,86 @@
   .mp-ctx { text-align: center; line-height: 1.25; min-width: 0; }
   .mp-ctx small { display: block; color: var(--muted); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
   .mp-ctx b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 56vw; }
-  .player.full .mp-stage { order: 1; display: block; flex: 1; min-height: 120px; touch-action: none; }
+  .player.full .mp-stage {
+    order: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    min-height: 0;
+    padding: 8px 0;
+    touch-action: none;
+    transition: opacity var(--t-fast) ease;
+  }
+  .mp-art {
+    --art: min(68vw, 272px, 37dvh);
+    position: relative;
+    width: var(--art);
+    padding-top: calc(var(--art) * .28);
+    flex: none;
+  }
+  .mp-disc-wrap {
+    position: absolute;
+    left: 5%;
+    right: 5%;
+    top: 0;
+    aspect-ratio: 1;
+    z-index: 1;
+    transform: translateY(10%);
+    transition: transform 520ms var(--ease-out);
+  }
+  #app.audio-on .mp-disc-wrap { transform: translateY(0%); }
+  .mp-disc {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    position: relative;
+    overflow: hidden;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, .58), inset 0 0 0 1px rgba(255, 255, 255, .09);
+    background:
+      radial-gradient(circle at 50% 50%, #161816 0 19%, transparent 19.5%),
+      conic-gradient(from 25deg, rgba(255, 255, 255, .07) 0 10%, transparent 14% 46%, rgba(255, 255, 255, .05) 50% 60%, transparent 64% 100%),
+      repeating-radial-gradient(circle, #0d0f0d 0 2px, #171a18 2.8px 4px);
+    animation: vinyl-spin 12s linear infinite;
+    animation-play-state: paused;
+  }
+  #app.audio-on .mp-disc { animation-play-state: running; }
+  .mp-disc img {
+    position: absolute;
+    inset: 32%;
+    width: 36%;
+    height: 36%;
+    border-radius: 50%;
+    object-fit: cover;
+    box-shadow: 0 0 0 2px rgba(0, 0, 0, .55);
+  }
+  .mp-disc::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 8%;
+    height: 8%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: #0a0d0b;
+    border: 1px solid rgba(255, 255, 255, .18);
+  }
+  .mp-cover {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 16px;
+    overflow: hidden;
+    background: var(--surface-2);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 20px 44px rgba(0, 0, 0, .58), 0 0 0 1px rgba(255, 255, 255, .1);
+  }
+  .mp-cover.ph { background: radial-gradient(circle at 25% 20%, color-mix(in srgb, hsl(var(--h, 120) 55% 42%) 40%, #141915), #0f1310); }
+  .mp-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .mp-cover .initial { font-size: 64px; font-weight: 700; color: var(--pc, var(--accent)); }
   .player.full .pl-now { order: 2; cursor: default; margin-top: 6px; gap: 10px; }
   .player.full .pl-cover { display: none; }
   .player.full .pl-text { flex: 1; }
@@ -116,14 +196,11 @@
   @keyframes mp-drawer { from { transform: translateY(100%); } }
   .player.full:has(.pl-panel:not(.hidden)) .mp-scrim { display: block; position: absolute; inset: 0; z-index: 5; background: rgba(0, 0, 0, .55); animation: fade-only var(--t-med) both; }
 
-  /* the vinyl and its needle, the same ones as the desktop, centred under the header */
-  #app.mfull .vinyl { display: block; position: fixed; z-index: 55; right: auto; left: 50%; top: var(--mt, calc(var(--sat) + 66px));
-    width: calc(360px * var(--ms, .8)); height: calc(360px * var(--ms, .8)); margin-left: calc(-180px * var(--ms, .8)); translate: 0 var(--mdy, 0px); }
-  #app.mfull .tonearm { display: block; position: fixed; z-index: 56; right: auto; left: calc(50% + 70px * var(--ms, .8)); top: calc(var(--mt, calc(var(--sat) + 66px)) + 6px * var(--ms, .8));
-    scale: var(--ms, .8); transform-origin: 0 0; translate: 0 var(--mdy, 0px); }
-  #app#app.mfull[data-view] .vinyl, #app#app.mfull[data-view] .tonearm { opacity: 1; }
-  #app#app.mfull[data-view]:has(.pl-panel:not(.hidden)) :is(.vinyl, .tonearm), #app#app.mfull[data-view]:has(#lyrics:not(.hidden)) :is(.vinyl, .tonearm, .mp-head),
-  #app#app.mfull[data-view]:has(#player.closing) :is(.vinyl, .tonearm) { opacity: 0; pointer-events: none; }
+  /* cover + top-peeking vinyl replace the desktop turntable on phones */
+  #app.mfull .vinyl, #app.mfull .tonearm { display: none !important; }
+  #app#app.mfull[data-view]:has(.pl-panel:not(.hidden)) :is(.mp-stage, .vinyl, .tonearm),
+  #app#app.mfull[data-view]:has(#lyrics:not(.hidden)) :is(.mp-stage, .vinyl, .tonearm, .mp-head),
+  #app#app.mfull[data-view]:has(#player.closing) :is(.mp-stage, .vinyl, .tonearm) { opacity: 0; pointer-events: none; }
   #app.mfull #lyrics { position: fixed; z-index: 60; top: 0; left: 0; right: 0; bottom: var(--mp-ctl, 300px) !important; padding-top: var(--sat); }
   #app.mdrag .vinyl, #app.mdrag .tonearm { transition: none; }
 
@@ -192,8 +269,11 @@
 
   /* the library header: one row of buttons and the search under it; opening the folder in the Explorer means nothing on a phone */
   #lib-folder { display: none; }
+  .lib-head { position: relative; }
   .lib-tools { width: 100%; }
   #lib-play-all, #lib-shuffle { flex: 1; }
+  .lib-head:has(#lib-play-all.hidden) .lib-title { padding-right: 48px; }
+  .lib-head:has(#lib-play-all.hidden) #lib-tools-btn { position: absolute; right: 14px; top: calc(var(--sat) + 18px); }
   .lib-tools .lib-search { flex: 1 1 100%; order: 3; }
   .lib-tools .lib-search input { width: 100%; }
   .lib-tools #lib-sort, .lib-tools .dd { order: 4; }
@@ -285,6 +365,7 @@
   body.has-player #toasts { bottom: calc(var(--nav-h) + var(--sab) + 78px); }
   .player.full { padding: calc(var(--sat) + 6px) 18px calc(var(--sab) + 10px); }
   .player.full .mp-stage { min-height: 60px; }
+  .mp-art { --art: min(44dvh, 170px); padding-top: calc(var(--art) * .24); }
   #app.mfull .vinyl, #app.mfull .tonearm { opacity: 0 !important; pointer-events: none; }
   .player.full .pl-text b { font-size: 18px; line-clamp: 1; -webkit-line-clamp: 1; }
   .player.full .pl-play { width: 54px; height: 54px; }
@@ -296,11 +377,12 @@
 @media (max-width: 760px) and (prefers-reduced-motion: reduce), (pointer: coarse) and (max-height: 500px) and (prefers-reduced-motion: reduce) {
   .ms-in, .ms-bars i, .player.full, .player.full .pl-panel { animation: none; }
   .fab.on::before { animation: none; }
-  #app.mfull .vinyl { animation: none; }
+  #app.mfull .vinyl, .mp-disc { animation: none; }
+  .mp-disc-wrap { transition: none; transform: translateY(0%); }
 }
 
 /* Inside the Android app: folders are not something the user browses, and there is no disk to pick files from. */
-.android #set-folder-change, .android #lib-folder, .android #tags-pick-files, .android #tags-pick-folder { display: none; }
+.android #set-folder-change, .android #lib-folder, .android #tags-pick-files, .android #tags-pick-folder, .android #browser-card { display: none; }
 
 /* ---------- lyrics, stats and sharing on a phone ---------- */
 @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
@@ -342,8 +424,9 @@
 /* Blurring what is behind a panel must be redone every time something behind changes: on a phone, with the halos moving, that costs
    more than it gives. The panels keep their colour; only the glass is gone. */
 .android *, .android *::before, .android *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
-.android .player { background: rgba(9, 12, 10, .94); }
-.android .pl-panel, .android .st-tile, .android .st-chart, .android .st-list { background: rgba(14, 19, 15, .97); }
+.android .player:not(.full) { background: rgba(9, 12, 10, .96); }
+.android .pl-panel { background: #0e130f; }
+.android .st-tile, .android .st-chart, .android .st-list { background: rgba(14, 19, 15, .97); }
 
 /* The QR scanner (scan.js): the camera over the whole screen, a square to aim with and a bar with the hint and "Cancelar". */
 .qr-scan { position: fixed; inset: 0; z-index: 300; background: #000; display: flex; flex-direction: column; justify-content: flex-end; }

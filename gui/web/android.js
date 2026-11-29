@@ -4,6 +4,8 @@
    Without `BurdamixAndroid` (desktop window, a browser, ?demo) it does nothing. Loaded before app.js. */
 (function () {
   if (typeof window === "undefined" || !window.BurdamixAndroid) return;
+  // mobile.css hides what has no meaning on a phone immediately, even before methods() responds.
+  if (window.document && window.document.documentElement) window.document.documentElement.classList.add("android");
   const host = window.BurdamixAndroid;
   const waiting = new Map();
   let last = 0;
@@ -19,8 +21,37 @@
     entry.reject(error);
   };
 
+  let methodNames = [];
+  try {
+    methodNames = JSON.parse(host.methods());
+  } catch (error) {
+    console.error("BurdamixAndroid init failed:", error);
+    const showBootError = () => {
+      const splash = document.getElementById("splash");
+      if (splash) splash.classList.add("gone");
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:#0a0d0b;color:#eef2ee;font-family:system-ui,sans-serif;";
+      const title = document.createElement("b");
+      title.style.fontSize = "18px";
+      title.textContent = "No pude iniciar el motor de Burdamix";
+      const detail = document.createElement("p");
+      detail.style.cssText = "margin:0;max-width:340px;font-size:14px;opacity:.78;word-break:break-word;";
+      detail.textContent = (error && error.message) ? String(error.message).slice(0, 220) : "Error interno al arrancar Python.";
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Reintentar";
+      retry.style.cssText = "padding:12px 22px;border-radius:999px;border:0;background:var(--accent,#b5ef4a);color:#0a0d0b;font-weight:700;font-size:15px;";
+      retry.onclick = () => location.reload();
+      box.append(title, detail, retry);
+      document.body.append(box);
+    };
+    if (document.body) showBootError();
+    else document.addEventListener("DOMContentLoaded", showBootError, { once: true });
+    return;
+  }
+
   const api = {};
-  for (const name of JSON.parse(host.methods())) {
+  for (const name of methodNames) {
     api[name] = (...args) => new Promise((resolve, reject) => {
       const id = String(++last);
       waiting.set(id, { resolve, reject });
@@ -28,8 +59,6 @@
       catch (error) { waiting.delete(id); reject(error); }
     });
   }
-  // mobile.css hides what has no meaning on a phone (opening or choosing folders, picking files from disk).
-  if (window.document && window.document.documentElement) window.document.documentElement.classList.add("android");
   window.pywebview = { platform: "android", api };
   window.dispatchEvent(new Event("pywebviewready"));
 

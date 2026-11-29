@@ -318,7 +318,14 @@ function toggle() {
   if (P.remotePeer) { call("connect_command", P.remotePeer.id, "toggle", {}); setTimeout(pollRemoteStateOnce, 250); return; }
   if (!current()) return;
   P.askedAt = Date.now();     // androidmedia.js tells a pause the user asked for from one that Android did (another app took the audio)
-  if (usingNative()) { window.NativePlayer.toggle(); return; }
+  if (usingNative()) {
+    const next = !isPlaying();
+    P.nativeState.playing = next;
+    P.nativeState.updatedAt = Date.now();
+    render();
+    window.NativePlayer.toggle();
+    return;
+  }
   buildAudio();
   if (deck().el.paused) {
     if (!deck().el.getAttribute("src")) { cueTrack(current(), P.resume || 0); P.resume = 0; }   // it was unloaded to be tagged
@@ -984,27 +991,89 @@ function wireQueue() {
     if (idx >= 0 && !row.classList.contains("now")) goTo(idx);
   });
   list.addEventListener("dragstart", ev => { const row = ev.target.closest(".q-row"); if (!row) return; from = +row.dataset.i; row.classList.add("drag"); ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", String(from)); });
-  // A finger cannot start the browser's drag and drop: on a touch screen the row has a handle that follows the finger
+  // A finger cannot start HTML5 drag and drop cleanly: dragging the grip locks motion to the Y axis and shifts neighbors live.
   list.addEventListener("pointerdown", ev => {
     const grip = ev.target.closest(".q-grip");
-    if (!grip || ev.pointerType === "mouse") return;
-    const row = grip.closest(".q-row"), start = +row.dataset.i;
-    let over = start;
+    if (!grip || ev.button > 0) return;
+    const row = grip.closest(".q-row");
+    const panel = $("#pl-queue-panel");
+    const rows = $$(".q-row:not(.now):not(.hist)", list);
+    const startSlot = rows.indexOf(row);
+    const startIdx = row ? +row.dataset.i : -1;
+    if (!row || !panel || startSlot < 0 || startIdx < 0 || rows.length < 2) return;
+    const rowH = rows[1] ? Math.max(44, rows[1].offsetTop - rows[0].offsetTop) : (row.getBoundingClientRect().height + 2);
+    const startY = ev.clientY;
+    const startScroll = panel.scrollTop;
+    const minDy = -startSlot * rowH;
+    const maxDy = (rows.length - 1 - startSlot) * rowH;
+    let lastSlot = startSlot;
+    let autoScrollTimer = 0;
+    let lastClientY = startY;
     ev.preventDefault();
-    try { grip.setPointerCapture(ev.pointerId); } catch (e) { /* the finger already left: the listeners below still end the drag */ }
-    row.classList.add("drag");
+    try { grip.setPointerCapture(ev.pointerId); } catch (e) { /* safe if pointer already ended */ }
+    list.classList.add("reordering");
+    row.classList.add("dragging");
+
+    const updatePositions = clientY => {
+      const dy = clamp((clientY - startY) + (panel.scrollTop - startScroll), minDy, maxDy);
+      row.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0) scale(1.02)`;
+      const targetSlot = clamp(startSlot + Math.round(dy / rowH), 0, rows.length - 1);
+      for (let i = 0; i < rows.length; i++) {
+        if (i === startSlot) continue;
+        if (targetSlot > startSlot && i > startSlot && i <= targetSlot) {
+          rows[i].style.transform = `translate3d(0, ${-rowH}px, 0)`;
+        } else if (targetSlot < startSlot && i >= targetSlot && i < startSlot) {
+          rows[i].style.transform = `translate3d(0, ${rowH}px, 0)`;
+        } else {
+          rows[i].style.transform = "";
+        }
+      }
+      if (targetSlot !== lastSlot) {
+        lastSlot = targetSlot;
+        if (window.haptic) window.haptic("light");
+      }
+    };
+
+    const tickAutoScroll = () => {
+      const rect = panel.getBoundingClientRect();
+      let delta = 0;
+      if (lastClientY < rect.top + 56) delta = -8;
+      else if (lastClientY > rect.bottom - 56) delta = 8;
+      if (delta !== 0) {
+        panel.scrollBy(0, delta);
+        updatePositions(lastClientY);
+        autoScrollTimer = requestAnimationFrame(tickAutoScroll);
+      } else {
+        autoScrollTimer = 0;
+      }
+    };
+
     const move = e => {
-      const rect = list.getBoundingClientRect();
-      if (e.clientY < rect.top + 36) list.scrollBy(0, -10); else if (e.clientY > rect.bottom - 36) list.scrollBy(0, 10);     // near an edge the list follows
-      const hit = document.elementFromPoint(e.clientX, e.clientY), target = hit && hit.closest(".q-row");
-      if (target && list.contains(target)) { $$(".q-row.over", list).forEach(r => r.classList.remove("over")); target.classList.add("over"); over = +target.dataset.i; }
+      lastClientY = e.clientY;
+      updatePositions(lastClientY);
+      const rect = panel.getBoundingClientRect();
+      if ((lastClientY < rect.top + 56 || lastClientY > rect.bottom - 56) && !autoScrollTimer) {
+        autoScrollTimer = requestAnimationFrame(tickAutoScroll);
+      }
     };
+
     const end = () => {
-      grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", end); grip.removeEventListener("pointercancel", end);
-      $$(".q-row", list).forEach(r => r.classList.remove("drag", "over"));
-      if (over !== start) moveInQueue(start, over);
+      if (autoScrollTimer) cancelAnimationFrame(autoScrollTimer);
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", end);
+      grip.removeEventListener("pointercancel", end);
+      list.classList.remove("reordering");
+      row.classList.remove("dragging");
+      rows.forEach(r => { r.style.transform = ""; });
+      if (lastSlot !== startSlot) {
+        const destIdx = +rows[lastSlot].dataset.i;
+        if (destIdx >= 0 && destIdx !== startIdx) moveInQueue(startIdx, destIdx);
+      }
     };
-    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", end); grip.addEventListener("pointercancel", end);
+
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("pointercancel", end);
   });
   list.addEventListener("dragend", () => { from = -1; $$(".q-row", list).forEach(r => r.classList.remove("drag", "over")); });
   list.addEventListener("dragover", ev => {
@@ -1719,24 +1788,25 @@ const Player = {
     wireBar(); wireQueue(); wireLibrary(); wireCrate(); wireLyrics(); wireSleep(); wireStats(); wireKeys();
     setPulse(P.pulseOn);
     setArm(ARM.rest, 0, true);        // nothing loaded yet: the needle rests clear of the record
+    window.__onNativePlayerState = s => {
+      const prevId = P.nativeState.id;
+      const domPlaying = $("#player").classList.contains("is-playing");
+      P.nativeState = { ...P.nativeState, ...s, updatedAt: Date.now() };
+      if (typeof s.pos === "number" && s.pos >= 0 && s.pos < P.queue.length && P.queue[s.pos] === s.id) {
+        P.pos = s.pos;
+      } else if (s.id && P.queue.includes(s.id)) {
+        const foundIdx = P.queue.indexOf(s.id);
+        if (foundIdx >= 0) P.pos = foundIdx;
+      }
+      if (s.id && s.id !== prevId) {
+        trackChanged();
+      } else if (domPlaying !== !!s.playing) {
+        render();
+      } else {
+        paint();
+      }
+    };
     if (usingNative()) {
-      window.__onNativePlayerState = s => {
-        const prevId = P.nativeState.id;
-        const prevPlaying = !!P.nativeState.playing;
-        P.nativeState = { ...P.nativeState, ...s, updatedAt: Date.now() };
-        if (typeof s.pos === "number" && s.pos >= 0 && s.pos < P.queue.length && P.queue[s.pos] === s.id) {
-          P.pos = s.pos;
-        } else if (s.id && P.queue.includes(s.id)) {
-          const foundIdx = P.queue.indexOf(s.id);
-          if (foundIdx >= 0) P.pos = foundIdx;
-        }
-        if (s.id && s.id !== prevId) {
-          trackChanged();
-        } else {
-          if (prevPlaying !== !!s.playing) render();
-          else paint();
-        }
-      };
       // Sync live state immediately if playback continued while WebView was closed/recreated
       const live = window.NativePlayer.state();
       if (live && live.has) P.nativeState = { ...P.nativeState, ...live, updatedAt: Date.now() };
@@ -1759,6 +1829,9 @@ const Player = {
       }
     }
     P.ready = true;
+    if (typeof window.renderStart === "function" && typeof S !== "undefined" && S.view === "start") {
+      window.renderStart();
+    }
   },
   open: openLibrary,
   refresh: () => { P.libDirty = true; return loadLibrary(true); },            // for the picker of "Completar etiquetas"

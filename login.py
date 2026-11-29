@@ -1,22 +1,35 @@
+import configparser
 import contextlib
 import getpass
+import hmac
 import multiprocessing
 import os
+import secrets
 import shutil
 import socket
 import sys
 import threading
 import time
+import urllib.parse
 import webbrowser
+from types import SimpleNamespace
 
 import requests
-import tekore as tk
 from flask import Flask, request, redirect
 
 import const
 from const import colours
 
 auths = {}  # Auth attempts. Stores data across spotify login
+
+TOKEN_URL = "https://accounts.spotify.com/api/token"
+AUTH_URL = "https://accounts.spotify.com/authorize"
+_KEY_ID = "SPOTIFY_CLIENT_ID"
+_KEY_SECRET = "SPOTIFY_CLIENT_SECRET"
+_KEY_REDIRECT = "SPOTIFY_REDIRECT_URI"
+_KEY_REFRESH = "SPOTIFY_USER_REFRESH"
+_CFG_KEYS = (_KEY_ID, _KEY_SECRET, _KEY_REDIRECT, _KEY_REFRESH)
+
 
 def _config_dir():
     return const.data_dir()
@@ -34,7 +47,68 @@ dashboard_url = "https://developer.spotify.com/dashboard"
 LOGIN_TIMEOUT_SECONDS = 180
 
 # The least Spotify needs to let us read your playlists and liked songs.
-login_scope = tk.Scope('playlist-read-private', 'playlist-read-collaborative', 'user-library-read')
+login_scope = 'playlist-read-private playlist-read-collaborative user-library-read'
+
+
+def _read_config(file_path, return_refresh=False):
+    """Read Spotify credentials from an INI file compatible with tekore_cfg.ini."""
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.optionxform = str
+    with open(file_path, encoding="utf-8") as f:
+        cp.read_file(f)
+    sec = cp["DEFAULT"]
+    lower_map = {k.upper(): v for k, v in sec.items()}
+
+    def _get(key):
+        val = sec.get(key) if key in sec else lower_map.get(key)
+        return val if val else None
+
+    base = (_get(_KEY_ID), _get(_KEY_SECRET), _get(_KEY_REDIRECT))
+    if return_refresh:
+        return base + (_get(_KEY_REFRESH),)
+    return base
+
+
+def _token_request(client_id, client_secret, data):
+    """Exchange credentials/code/refresh token against Spotify's token endpoint."""
+    resp = requests.post(TOKEN_URL, auth=(client_id, client_secret), data=data, timeout=20)
+    resp.raise_for_status()
+    body = resp.json()
+    return SimpleNamespace(
+        access_token=body["access_token"],
+        refresh_token=body.get("refresh_token"),
+    )
+
+
+class _UserAuth:
+    """Minimal Spotify Authorization Code flow helper (replaces tekore.UserAuth)."""
+
+    def __init__(self, client_id, client_secret, redirect_uri, scope):
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.redirect_uri = redirect_uri
+        self.state = secrets.token_urlsafe(24)
+        qs = urllib.parse.urlencode({
+            "client_id": client_id,
+            "response_type": "code",
+            "redirect_uri": redirect_uri,
+            "state": self.state,
+            "scope": scope,
+        })
+        self.url = f"{AUTH_URL}?{qs}"
+
+    def request_token(self, code, state):
+        if not hmac.compare_digest(str(state or ""), self.state):
+            raise ValueError("Invalid OAuth state")
+        return _token_request(
+            self.client_id,
+            self.client_secret,
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": self.redirect_uri,
+            },
+        )
 
 client_prompt = f"""
 {colours.HEADER}=== Configuración de Spotify (solo se hace una vez) ==={colours.ENDC}
@@ -68,19 +142,21 @@ Pulsa {colours.OKGREEN}Enter{colours.ENDC} para continuar"""
 # Token in the context of a user, can access user resources such as liked songs
 def get_user_token():
     migrate_legacy_config()
-    (spotifyClientId, spotifyClientSecret, spotifyReturnUri,
-        refreshToken) = tk.config_from_file(cfg_filename, return_refresh=True)
-    cred = tk.Credentials(
-        spotifyClientId, spotifyClientSecret, spotifyReturnUri)
+    (spotifyClientId, spotifyClientSecret, _,
+        refreshToken) = _read_config(cfg_filename, return_refresh=True)
 
     if refreshToken is None or refreshToken == '':
         raise ValueError('RefreshToken not available in tekore config file')
 
-    return cred.refresh_user_token(refreshToken)
+    return _token_request(
+        spotifyClientId,
+        spotifyClientSecret,
+        {"grant_type": "refresh_token", "refresh_token": refreshToken},
+    )
 
 
 def _request_client_token(client_id, client_secret):
-    return tk.request_client_token(client_id, client_secret).access_token
+    return _token_request(client_id, client_secret, {"grant_type": "client_credentials"}).access_token
 
 
 # Token for the app itself (no user). Enough for single tracks and albums.
@@ -89,7 +165,7 @@ def get_client_token():
     if not is_client_configured():
         do_client_login()
 
-    (spotifyClientId, spotifyClientSecret, _) = tk.config_from_file(cfg_filename, return_refresh=False)
+    (spotifyClientId, spotifyClientSecret, _) = _read_config(cfg_filename, return_refresh=False)
     return _request_client_token(spotifyClientId, spotifyClientSecret)
 
 
@@ -97,7 +173,7 @@ def is_user_logged_in():
     if not does_config_exist():
         return False
 
-    (spotifyClientId, spotifyClientSecret, spotifyReturnUri, refreshToken) = tk.config_from_file(cfg_filename, return_refresh=True)
+    (spotifyClientId, spotifyClientSecret, spotifyReturnUri, refreshToken) = _read_config(cfg_filename, return_refresh=True)
     return spotifyClientId is not None and spotifyClientSecret is not None and spotifyReturnUri is not None and bool(refreshToken)
 
 
@@ -105,7 +181,7 @@ def is_client_configured():
     if not does_config_exist():
         return False
 
-    (spotifyClientId, spotifyClientSecret, spotifyReturnUri) = tk.config_from_file(cfg_filename, return_refresh=False)
+    (spotifyClientId, spotifyClientSecret, spotifyReturnUri) = _read_config(cfg_filename, return_refresh=False)
     return spotifyClientId is not None and spotifyClientSecret is not None and spotifyReturnUri is not None
 
 
@@ -139,7 +215,18 @@ def _restrict_permissions():
 
 def _write_config(values):
     os.makedirs(os.path.dirname(cfg_filename), exist_ok=True)
-    tk.config_to_file(cfg_filename, values)
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.optionxform = str
+    if os.path.exists(cfg_filename):
+        with open(cfg_filename, encoding="utf-8") as f:
+            cp.read_file(f)
+    if isinstance(values, dict):
+        updates = {k: str(v) for k, v in values.items() if v is not None}
+    else:
+        updates = {k: str(v) for k, v in zip(_CFG_KEYS, values) if v is not None}
+    cp["DEFAULT"].update(updates)
+    with open(cfg_filename, "w", encoding="utf-8") as f:
+        cp.write(f)
     _restrict_permissions()
 
 
@@ -327,10 +414,8 @@ def app_factory() -> Flask:
 
     @app.route('/', methods=['GET'])
     def main():
-        (spotifyClientId, spotifyClientSecret, spotifyReturnUri) = tk.config_from_file(cfg_filename, return_refresh=False)
-        cred = tk.Credentials(spotifyClientId, spotifyClientSecret, spotifyReturnUri)
-
-        auth = tk.UserAuth(cred, login_scope)
+        (spotifyClientId, spotifyClientSecret, spotifyReturnUri) = _read_config(cfg_filename, return_refresh=False)
+        auth = _UserAuth(spotifyClientId, spotifyClientSecret, spotifyReturnUri, login_scope)
         auths[auth.state] = auth
         return redirect(auth.url, 307)
 

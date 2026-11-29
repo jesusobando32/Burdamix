@@ -374,6 +374,11 @@ class WebActivity : Activity() {
         if (requestCode == REQUEST_BLUETOOTH && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             notifyAudioOutput()
         }
+        if (requestCode == REQUEST_PERMISSIONS && grantResults.any { it == PackageManager.PERMISSION_GRANTED }) {
+            if (::web.isInitialized && !isDestroyed) {
+                web.evaluateJavascript("window.__burdamixPermissionsGranted && window.__burdamixPermissionsGranted()", null)
+            }
+        }
     }
 
     private fun requestRuntimePermissionsIfNeeded() {
@@ -521,13 +526,10 @@ class WebActivity : Activity() {
         fun nativePlayerAvailable(): Boolean = true
 
         @JavascriptInterface
-        fun nativePlayerState(): String =
-            PlaybackService.engineOrNull()?.snapshotJson()?.toString() ?: PlaybackService.latestStateJson
+        fun nativePlayerState(): String = PlaybackService.latestStateJson
 
         @JavascriptInterface
-        fun nativePlayerDiagnostics(): String =
-            PlaybackService.engineOrNull()?.diagnosticsJson()?.toString()
-                ?: JSONObject().put("engine", "media3-exoplayer").put("active", false).toString()
+        fun nativePlayerDiagnostics(): String = PlaybackService.latestDiagnosticsJson
 
         @JavascriptInterface
         fun nativePlayerLoadQueue(

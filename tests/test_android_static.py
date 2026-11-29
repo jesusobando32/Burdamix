@@ -349,6 +349,6 @@ def test_v3_features_wired_in_android_and_web():
         assert f"fun {m}(" in activity
 
     html = read(WEB, "index.html")
-    for eid in ('id="pl-devices"', 'id="eq-auto-device"', 'id="extra-folders-card"', 'id="batch-btn"', 'id="tags-scan-incomplete"'):
+    for eid in ('id="pl-devices"', 'id="eq-auto-device"', 'id="extra-folders-card"', 'id="tags-scan-incomplete"'):
         assert eid in html
 

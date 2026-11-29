@@ -1,9 +1,14 @@
 package app.burdamix
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -54,6 +59,7 @@ class PlaybackService : MediaLibraryService() {
             onStateChanged = { json ->
                 playing = json.optBoolean("playing", false)
                 latestStateJson = json.toString()
+                latestDiagnosticsJson = engine.diagnosticsJson().toString()
                 onStateListener?.invoke(latestStateJson)
             },
             onTrackChanged = { track ->
@@ -77,11 +83,39 @@ class PlaybackService : MediaLibraryService() {
             Intent(this, WebActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        mediaLibrarySession = MediaLibrarySession.Builder(this, engine.sessionPlayer(), LibraryCallback())
+        val session = MediaLibrarySession.Builder(this, engine.sessionPlayer(), LibraryCallback())
             .setSessionActivity(openApp)
             .setCustomLayout(buildCustomLayout())
             .build()
+        mediaLibrarySession = session
+        addSession(session)
         drainPending()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.getBooleanExtra(EXTRA_MUST_FOREGROUND, false) == true && !playing) {
+            runCatching {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.createNotificationChannel(
+                    NotificationChannel(FALLBACK_CHANNEL, "Reproducción", NotificationManager.IMPORTANCE_LOW)
+                )
+                val open = PendingIntent.getActivity(
+                    this, 0,
+                    Intent(this, WebActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                val n = Notification.Builder(this, FALLBACK_CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_burdamix)
+                    .setContentTitle("Burdamix")
+                    .setContentText("Reproductor listo")
+                    .setContentIntent(open)
+                    .setShowWhen(false)
+                    .build()
+                if (Build.VERSION.SDK_INT >= 29) startForeground(FALLBACK_NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                else startForeground(FALLBACK_NOTIF_ID, n)
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaLibrarySession
@@ -379,11 +413,16 @@ class PlaybackService : MediaLibraryService() {
     companion object {
         const val CUSTOM_ACTION_SHUFFLE = "app.burdamix.CUSTOM_SHUFFLE"
         const val CUSTOM_ACTION_LIKE = "app.burdamix.CUSTOM_LIKE"
+        private const val EXTRA_MUST_FOREGROUND = "must_foreground"
+        private const val FALLBACK_CHANNEL = "playback_ready"
+        private const val FALLBACK_NOTIF_ID = 9
 
         @Volatile private var instance: PlaybackService? = null
         @Volatile var playing: Boolean = false
             private set
         @Volatile var latestStateJson: String = "{\"has\":false}"
+            private set
+        @Volatile var latestDiagnosticsJson: String = "{\"engine\":\"media3-exoplayer\",\"active\":false}"
             private set
         @Volatile var onStateListener: ((String) -> Unit)? = null
         @Volatile var onAction: ((String) -> Unit)? = null
@@ -402,8 +441,14 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             val intent = Intent(context, PlaybackService::class.java)
-            runCatching { context.startForegroundService(intent) }
-                .onFailure { runCatching { context.startService(intent) } }
+            // Start without foreground-timeout obligation while WebActivity is visible;
+            // MediaSessionService promotes cleanly when playWhenReady becomes true.
+            runCatching { context.startService(intent) }
+                .onFailure {
+                    runCatching {
+                        context.startForegroundService(Intent(intent).putExtra(EXTRA_MUST_FOREGROUND, true))
+                    }
+                }
             Handler(Looper.getMainLooper()).postDelayed({ drainPending() }, 120L)
         }
 
