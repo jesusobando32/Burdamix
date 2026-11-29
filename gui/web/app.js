@@ -9,7 +9,31 @@ const fmt = sec => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 /* A folder as people say it. On the phone the whole path (/storage/emulated/0/Android/data/...) means nothing and never fits, so only its
    last two folders are shown; the whole path stays in the tooltip. On the desktop it is shown as it is. */
+const folderShort = path => String(path || "").split(/[\\/]+/).filter(Boolean).slice(-2).join(" / ") || String(path || "");
 const folderLabel = path => matchMedia("(max-width: 760px)").matches ? String(path || "").split(/[\\/]+/).filter(Boolean).slice(-2).join(" / ") : path;
+
+function firstGrapheme(str, fallback = "♪") {
+  const s = String(str || "").trim();
+  if (!s) return fallback;
+  let ch = "";
+  if (typeof Intl !== "undefined" && Intl.Segmenter) {
+    const it = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)[Symbol.iterator]().next();
+    ch = it && it.value ? it.value.segment : "";
+  } else {
+    ch = Array.from(s)[0] || "";
+  }
+  // Strip any lone UTF-16 surrogates so encodeURIComponent never throws URIError
+  ch = ch.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/g, "");
+  if (!ch) return fallback;
+  return /^[a-z\u00e0-\u024f]/i.test(ch) ? ch.toLocaleUpperCase() : ch;
+}
+
+function fallbackCoverSvg(label = "♪", hue = 128) {
+  const ch = firstGrapheme(label, "♪");
+  const h1 = Number(hue) || 128, h2 = (h1 + 48) % 360;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${h1},52%,44%)"/><stop offset="1" stop-color="hsl(${h2},58%,22%)"/></linearGradient></defs><rect width="120" height="120" fill="url(#g)"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-weight="700" font-size="48">${ch.replace(/[<>&"]/g, "")}</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
 
 let api = null;
 const S = { view: "home", state: {}, cur: null, running: false, poll: null, rows: {}, favCount: 200, stack: [], wifiWait: false, queuePaused: false };
@@ -222,11 +246,11 @@ const KIND_LABEL = { album: "Álbum", ep: "EP", single: "Sencillo", other: "Disc
 const STAGE_AT = { queued: 0, searching: 1, downloading: 2, converting: 3 };
 const STATE_TEXT = { queued: "En cola", searching: "Buscando…", downloading: "Descargando…", converting: "Convirtiendo…" };
 
-const avatar = (text, extra = "") => `<div class="cover-lg avatar ${extra}">${esc((text || "?").trim().charAt(0).toUpperCase())}</div>`;
+const avatar = (text, extra = "") => `<div class="cover-lg avatar ${extra}">${esc(firstGrapheme(text, "?"))}</div>`;
 
 function cardHTML(card) {
   if (card.type === "artist") {
-    return `<button class="card" data-key="${esc(card.key)}" title="${esc(card.title)}"><span class="card-cover round"><span class="initial">${esc((card.title || "?").charAt(0).toUpperCase())}</span>${card.picture ? `<img src="${BLANK}" alt="" data-cover="${esc(card.key)}">` : ""}</span>
+    return `<button class="card" data-key="${esc(card.key)}" title="${esc(card.title)}"><span class="card-cover round"><span class="initial">${esc(firstGrapheme(card.title, "?"))}</span>${card.picture ? `<img src="${BLANK}" alt="" data-cover="${esc(card.key)}">` : ""}</span>
       <span class="card-t"><span class="kind">Artista</span><b>${esc(card.title)}</b><span class="muted small">Sus canciones populares y toda su discografía</span></span></button>`;
   }
   const bits = [card.artist, card.year, card.tracks ? plural(card.tracks, "canción", "canciones") : ""].filter(Boolean).join(" · ");
@@ -292,8 +316,7 @@ function renderResults() {
       <img src="${esc(item.cover || BLANK)}" alt="" loading="lazy">
       <div class="t"><b title="${esc(item.title)}">${item.number ? `<span class="tno">${item.number}</span>` : ""}${esc(item.title)}</b><span>${esc(item.artists)}${item.saved ? " · guardada " + esc(item.saved) : ""}</span><span class="why hidden"></span>
         <div class="stages hidden" aria-hidden="true"><i></i><i></i><i></i></div></div>
-      ${item.preview_url ? '<button type="button" class="preview-btn" aria-label="Escuchar muestra 30 s" title="Pre-escucha de 30 s"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></button>' : ""}
-      <span class="row-order-btns"><button type="button" data-ord="up" aria-label="Subir" title="Subir en la cola">↑</button><button type="button" data-ord="dn" aria-label="Bajar" title="Bajar en la cola">↓</button></span>
+      <div class="row-acts">${item.preview_url ? '<button type="button" class="preview-btn" aria-label="Escuchar muestra 30 s" title="Pre-escucha de 30 s"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></button>' : ""}<span class="row-order-btns"><button type="button" data-ord="up" aria-label="Subir" title="Subir en la cola">↑</button><button type="button" data-ord="dn" aria-label="Bajar" title="Bajar en la cola">↓</button></span></div>
       <div class="dur">${fmt(item.seconds)}</div><div class="state"></div>`;
     $("input", row).onchange = ev => { ev.target.checked ? c.selected.add(item.key) : c.selected.delete(item.key); paintBar(); paintRow(item.key); };
     const prevBtn = $(".preview-btn", row);
@@ -1046,11 +1069,12 @@ async function scanCorruptFiles() {
     const r = await call("library_scan_corrupt", deep);
     if (!r || !r.ok) { badge.textContent = "Error"; return toast("No pude analizar los archivos.", true); }
     lastCorruptItems = r.items || [];
-    badge.textContent = lastCorruptItems.length ? `${lastCorruptItems.length} dañados` : `${r.scanned || 0} sanos`;
+    badge.textContent = lastCorruptItems.length ? plural(lastCorruptItems.length, "dañado", "dañados") : plural(r.scanned || 0, "sano", "sanos");
     badge.className = "badge " + (lastCorruptItems.length ? "warn" : "ok");
     trashAll.classList.toggle("hidden", !lastCorruptItems.length);
     if (!lastCorruptItems.length) {
-      box.innerHTML = `<p class="muted small">Se revisaron ${r.scanned || 0} archivos y no se encontraron errores.</p>`;
+      const n = r.scanned || 0;
+      box.innerHTML = `<p class="muted small">${n === 1 ? "Se revisó 1 archivo y no se encontraron errores." : `Se revisaron ${n} archivos y no se encontraron errores.`}</p>`;
       return;
     }
     box.innerHTML = lastCorruptItems.slice(0, 40).map(it => `<div class="dup-group" data-cid="${esc(it.id)}">
@@ -1434,6 +1458,32 @@ function init() {
   });
   $("#clear").onclick = clearSearch;
   // going back from an album or playlist you opened in Descargar: Esc, Backspace, Alt+←, the mouse's back button (like the library)
+  document.addEventListener("error", ev => {
+    const img = ev.target;
+    if (!img || img.tagName !== "IMG" || img.dataset.fallbackDone) return;
+    img.dataset.fallbackDone = "1";
+    if (img.id === "pl-cover" || img.id === "vinyl-cover") {
+      img.hidden = true; img.removeAttribute("src");
+      if (img.id === "pl-cover") { const box = $(".pl-cover"); if (box) box.classList.add("ph"); }
+      return;
+    }
+    const card = img.closest(".row, .lib-row, .q-row, .ms-card, .crate-item, .list-head, .tcard, .cand");
+    const label = (card && (card.querySelector("b")?.textContent || card.title)) || img.alt || "♪";
+    let h = 128;
+    for (let i = 0; i < label.length; i++) h = (h * 31 + label.charCodeAt(i)) % 360;
+    try { img.src = fallbackCoverSvg(label, h); } catch (e) { img.src = fallbackCoverSvg("♪", h); }
+  }, true);
+  document.addEventListener("keydown", ev => {
+    if (ev.key !== "Escape") return;
+    for (const id of ["wrapped-dialog", "tools-dialog", "batch-dialog", "connect-dialog"]) {
+      const dlg = document.getElementById(id);
+      if (dlg && !dlg.classList.contains("hidden")) {
+        ev.preventDefault(); ev.stopPropagation();
+        dlg.classList.add("hidden");
+        return;
+      }
+    }
+  });
   document.addEventListener("keydown", ev => {
     if (S.view !== "home" || !S.stack.length || ev.ctrlKey || ev.metaKey) return;
     const t = ev.target, typing = t.closest && t.closest("input:not([type=range]), textarea, select, [contenteditable]");

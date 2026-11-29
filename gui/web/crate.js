@@ -80,7 +80,7 @@ const inCrate = () => CRATE_TABS.includes(L.tab) && !L.open;
 function sleeveArt(track) {
   if (!track) return '<span class="cover-ph ph" style="--h:200"><span class="initial">♪</span></span>';
   return track.cover_url ? `<img src="${esc(track.cover_url)}" alt="" loading="lazy" decoding="async">`
-    : `<span class="cover-ph ph" style="--h:${hueOf(track)}"><span class="initial">${esc((track.title || "♪").trim().charAt(0).toUpperCase())}</span></span>`;
+    : `<span class="cover-ph ph" style="--h:${hueOf(track)}"><span class="initial">${esc(firstGrapheme(track.title, "♪"))}</span></span>`;
 }
 
 /* A playlist's cover: its first four songs' covers together. */
@@ -384,13 +384,13 @@ async function checkPlaylistUpdates(groupName) {
   if (!r.new_count) return toast("Esta playlist ya tiene todas las canciones descargadas.");
   const ok = await confirmDialog({
     title: `${plural(r.new_count, "canción nueva", "canciones nuevas")} en «${r.title || groupName}»`,
-    text: `Se descargarán solo las ${r.new_count} pistas nuevas al final de la playlist.`,
+    text: `Se descargarán ${plural(r.new_count, "pista nueva", "pistas nuevas")} al final de la playlist.`,
     ok: `Descargar ${r.new_count}`,
   });
   if (!ok) return;
   const start = await call("start_download", (r.items || []).map(i => i.key), r.view);
   if (!start || !start.ok) return toast((start && start.error) || "No se pudo empezar la descarga.", true);
-  toast(`Descargando ${r.new_count} canciones nuevas en segundo plano…`);
+  toast(`Descargando ${plural(r.new_count, "canción nueva", "canciones nuevas")} en segundo plano…`);
 }
 
 /* ---------- likes and your playlists ---------- */

@@ -555,7 +555,7 @@ function render() {
 
 function paintCover(track) {
   const img = $("#pl-cover"), disc = $("#vinyl-cover"), has = !!(track && track.cover_url);
-  $("#pl-initial").textContent = track ? (track.title || "♪").trim().charAt(0).toUpperCase() : "♪";
+  $("#pl-initial").textContent = track ? firstGrapheme(track.title, "♪") : "♪";
   $(".pl-cover").classList.toggle("ph", !has);
   if (track) $(".pl-cover").style.setProperty("--h", hueOf(track));
   const paintDisc = () => {
@@ -918,7 +918,7 @@ function qRowHTML(id, i, opts = {}) {
   const isNow = !!opts.now;
   const readonly = !!opts.readonly;
   return `<div class="q-row${isNow ? " now" : ""}${readonly ? " hist" : ""}"${readonly ? "" : ` draggable="true"`} data-i="${i}" data-id="${esc(id)}">
-      <span class="q-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc((t.title || "♪").trim().charAt(0).toUpperCase())}</span>${coverHTML(t)}<i class="q-eq" aria-hidden="true"><b></b><b></b><b></b></i></span>
+      <span class="q-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc(firstGrapheme(t.title, "♪"))}</span>${coverHTML(t)}<i class="q-eq" aria-hidden="true"><b></b><b></b><b></b></i></span>
       <span class="q-t"><b>${esc(t.title)}</b><span class="muted small">${esc(t.artist || "Artista desconocido")}</span></span>
       ${readonly || isNow ? "" : '<button class="icon-btn q-grip" type="button" aria-label="Arrastrar para reordenar" title="Arrastrar para reordenar"><svg viewBox="0 0 24 24"><path d="M5 9h14M5 15h14"/></svg></button>'}
       ${readonly || isNow ? "" : `<button class="icon-btn q-rm" type="button" data-rm="${i}" aria-label="Quitar de la cola" title="Quitar de la cola"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`}</div>`;
@@ -1317,8 +1317,8 @@ const ICON_ADD = '<svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h6M18 14
 function libRowHTML(t, i, playing, virtualized) {
   return `<div class="lib-row${t.id === playing ? " playing" : ""}" role="listitem" tabindex="0" data-id="${esc(t.id)}"${virtualized ? "" : ` style="--i:${i}"`}>
     <span class="lib-n">${i + 1}</span>
-    <span class="lib-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc((t.title || "♪").trim().charAt(0).toUpperCase())}</span>${coverHTML(t)}<i class="q-eq" aria-hidden="true"><b></b><b></b><b></b></i></span>
-    <span class="lib-t"><b>${esc(t.title)}${t.complete ? "" : '<i class="lib-flag" title="Le faltan etiquetas o la portada" aria-label="Etiquetas incompletas"></i>'}</b><span class="muted small">${esc(t.artist || "Artista desconocido")}</span></span>
+    <span class="lib-cover${t.cover_url ? "" : " ph"}" style="--h:${hueOf(t)}"><span class="initial">${esc(firstGrapheme(t.title, "♪"))}</span>${coverHTML(t)}<i class="q-eq" aria-hidden="true"><b></b><b></b><b></b></i></span>
+    <span class="lib-t"><b class="lib-title-row"><span class="lib-title-txt">${esc(t.title)}</span>${t.complete ? "" : '<i class="lib-flag" title="Le faltan etiquetas o la portada" aria-label="Etiquetas incompletas"></i>'}</b><span class="muted small">${esc(t.artist || "Artista desconocido")}</span></span>
     <span class="lib-album muted">${esc(t.album)}</span>
     <span class="lib-act"><button type="button" class="icon-btn" data-act="next" title="Reproducir a continuación" aria-label="Reproducir a continuación">${ICON_NEXT}</button>
       <button type="button" class="icon-btn" data-act="add" title="Añadir a la cola" aria-label="Añadir a la cola">${ICON_ADD}</button>
@@ -1417,7 +1417,7 @@ function applyLibraryTracks(tracks) {
     const showFilter = folders.length > 1;
     fSel.classList.toggle("hidden", !showFilter);
     if (!showFilter) L.folder = "";
-    fSel.innerHTML = '<option value="">Todas las carpetas</option>' + folders.map(fn => `<option value="${esc(fn)}">${esc(fn)}</option>`).join("");
+    fSel.innerHTML = '<option value="">Todas las carpetas</option>' + folders.map(fn => `<option value="${esc(fn)}" title="${esc(fn)}">${esc(typeof folderShort === "function" ? folderShort(fn) : fn)}</option>`).join("");
     fSel.value = folders.includes(L.folder) ? L.folder : "";
     if (L.folder && !folders.includes(L.folder)) L.folder = "";
   }
