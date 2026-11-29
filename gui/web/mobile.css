@@ -3,7 +3,7 @@
    and its needle centred in it). mobile.js builds the tab bar, the start page and the "More" page. */
 #tabbar, .mp-head, .mp-stage, .mp-scrim, .mp-line { display: none; }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
   :root { --nav-h: 66px; --sab: env(safe-area-inset-bottom, 0px); --sat: env(safe-area-inset-top, 0px); }
   body { overscroll-behavior: none; }
   #sidebar, .float-toggle { display: none !important; }
@@ -23,9 +23,9 @@
      the screen (a shrink-to-fit box starts at its left edge) and the text was squeezed into a narrow column and cut at the sides. */
   #toasts { left: 16px; right: 16px; transform: none; justify-items: stretch; }
   .toast { max-width: none; width: 100%; box-sizing: border-box; text-align: left; line-height: 1.35; }
-  .toast.has-action { justify-content: space-between; }
-  .toast.has-action > span { flex: 1 1 auto; min-width: 0; }
-  .toast-action { flex: none; }
+  .toast.has-action { justify-content: space-between; flex-wrap: wrap; gap: 10px 12px; }
+  .toast.has-action > span { flex: 1 1 180px; min-width: 0; }
+  .toast-action { flex: none; min-height: 40px; padding: 8px 14px; }
   /* the menus of a song (…): inside the screen, and a long label wraps instead of pushing the menu out of it */
   .ctx { max-width: calc(100vw - 24px); }
   .ctx-item { white-space: normal; height: auto; min-height: 40px; padding-top: 8px; padding-bottom: 8px; line-height: 1.25; text-align: left; }
@@ -102,9 +102,9 @@
   .player.full .pl-play { width: 72px; height: 72px; margin: 0; }
   .player.full .pl-play svg { width: 30px; height: 30px; }
   .player.full input[type=range]::-webkit-slider-thumb { transform: scale(1); width: 16px; height: 16px; margin-top: -6px; }
-  .player.full .pl-side { order: 5; display: flex; justify-content: space-around; margin-top: 6px; }
+  .player.full .pl-side { order: 5; display: flex; justify-content: space-around; gap: 2px; margin-top: 6px; }
   .player.full #pl-spectrum, .player.full #pl-mute, .player.full #pl-volume { display: none; }
-  .player.full .pl-side .icon-btn { width: auto; height: auto; padding: 8px 10px; display: flex; flex-direction: column; align-items: center; gap: 4px; border-radius: 14px; color: var(--muted); font-size: 11px; }
+  .player.full .pl-side .icon-btn { width: auto; height: auto; min-width: 0; flex: 1; padding: 8px 4px; display: flex; flex-direction: column; align-items: center; gap: 4px; border-radius: 14px; color: var(--muted); font-size: 11px; white-space: nowrap; }
   .player.full .pl-side .icon-btn svg { width: 22px; height: 22px; }
   #pl-sleep::after { content: "Dormir"; } #pl-lyrics::after { content: "Letra"; } #pl-eq::after { content: "Ecualizador"; } #pl-devices::after { content: "Dispositivos"; } #pl-queue::after { content: "Cola"; }
   .player.full .pl-side .icon-btn[aria-pressed="true"], .player.full .pl-side .icon-btn[aria-expanded="true"] { color: var(--pc); }
@@ -122,7 +122,7 @@
   #app.mfull .tonearm { display: block; position: fixed; z-index: 56; right: auto; left: calc(50% + 70px * var(--ms, .8)); top: calc(var(--mt, calc(var(--sat) + 66px)) + 6px * var(--ms, .8));
     scale: var(--ms, .8); transform-origin: 0 0; translate: 0 var(--mdy, 0px); }
   #app#app.mfull[data-view] .vinyl, #app#app.mfull[data-view] .tonearm { opacity: 1; }
-  #app#app.mfull[data-view]:has(.pl-panel:not(.hidden)) :is(.vinyl, .tonearm), #app#app.mfull[data-view]:has(#lyrics:not(.hidden)) :is(.vinyl, .tonearm),
+  #app#app.mfull[data-view]:has(.pl-panel:not(.hidden)) :is(.vinyl, .tonearm), #app#app.mfull[data-view]:has(#lyrics:not(.hidden)) :is(.vinyl, .tonearm, .mp-head),
   #app#app.mfull[data-view]:has(#player.closing) :is(.vinyl, .tonearm) { opacity: 0; pointer-events: none; }
   #app.mfull #lyrics { position: fixed; z-index: 60; top: 0; left: 0; right: 0; bottom: var(--mp-ctl, 300px) !important; padding-top: var(--sat); }
   #app.mdrag .vinyl, #app.mdrag .tonearm { transition: none; }
@@ -197,6 +197,7 @@
   .lib-tools .lib-search { flex: 1 1 100%; order: 3; }
   .lib-tools .lib-search input { width: 100%; }
   .lib-tools #lib-sort, .lib-tools .dd { order: 4; }
+  .lib-tools #lib-folder-filter { flex: 1 1 100%; width: 100%; max-width: 100%; order: 5; }
 
   /* ---------- touch feel: no desktop scrollbars, and nothing wider than the screen ---------- */
   * { scrollbar-width: none !important; }
@@ -225,10 +226,11 @@
   .action-bar .btn { flex: 1 1 auto; padding: 0 14px; }
   .player.full .pl-text b { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 
-  /* rows of a search or an album to download: the state ("Buscando en YouTube…", "No se pudo") goes under the title, so the title keeps its room */
-  .tracks .row { grid-template-columns: 26px 46px minmax(0, 1fr); row-gap: 0; }
+  /* rows of a search or an album to download: the state ("Buscando en YouTube…", "No se pudo") and actions go cleanly under the title */
+  .tracks .row { grid-template-columns: 26px 46px minmax(0, 1fr); row-gap: 4px; }
+  .tracks .row .row-acts { grid-column: 3; justify-self: start; }
   .tracks .row .state { grid-column: 3; justify-content: flex-start; text-align: left; min-width: 0; }
-  .tracks .row .state:not(:empty) { margin-top: 4px; }
+  .tracks .row .state:not(:empty) { margin-top: 2px; }
   /* the card of a file in "Completar etiquetas": its name first, the verdict under it when they do not fit together */
   .thead { flex-wrap: wrap; row-gap: 6px; }
   .tmain { flex: 1 1 150px; }
@@ -250,8 +252,9 @@
   .picker-foot { flex-wrap: wrap; row-gap: 8px; }
   .picker-foot .muted { text-align: right; }
   #pick-add { flex: 1 1 100%; order: 3; }
-  .seg { max-width: 100%; }
-  .seg button { flex: 1 1 0; padding: 0 6px; }
+  .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .seg::-webkit-scrollbar { display: none; }
+  .seg button { flex: 1 1 auto; white-space: nowrap; padding: 0 10px; }
 
   .tab { white-space: nowrap; }
   .picker .lib-search { width: 100%; }
@@ -259,7 +262,10 @@
 
   /* the rest of the views keep their phone rules (crate.css, player.css); the lists need the touch size */
   .btn, .dd-btn { min-height: 44px; }
-  .small-btn { min-height: 40px; }
+  .small-btn, .chip-btn, .linkish { min-height: 40px; }
+  .linkish { display: inline-flex; align-items: center; }
+  .chip-btn { padding: 8px 14px; }
+  .icon-btn.small { min-width: 40px; min-height: 40px; }
   .seg button { min-height: 42px; }
   .player:not(.full) .icon-btn { width: 42px; height: 42px; }
   .lib-row { min-height: 56px; }
@@ -268,7 +274,26 @@
   .lib-act .icon-btn[data-act="more"], .lib-row .heart { min-width: 40px; min-height: 40px; }
 }
 
-@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+@media (max-width: 360px) {
+  .player.full .pl-side .icon-btn { font-size: 10.5px; padding: 6px 2px; }
+  .lib-tabs button { padding: 0 8px; font-size: 13px; }
+}
+
+@media (pointer: coarse) and (max-height: 500px) {
+  .lib-head { position: static; padding-top: calc(var(--sat) + 10px); }
+  #toasts { left: auto; right: 12px; width: min(360px, calc(100vw - 24px)); bottom: calc(var(--nav-h) + var(--sab) + 8px); }
+  body.has-player #toasts { bottom: calc(var(--nav-h) + var(--sab) + 78px); }
+  .player.full { padding: calc(var(--sat) + 6px) 18px calc(var(--sab) + 10px); }
+  .player.full .mp-stage { min-height: 60px; }
+  #app.mfull .vinyl, #app.mfull .tonearm { opacity: 0 !important; pointer-events: none; }
+  .player.full .pl-text b { font-size: 18px; line-clamp: 1; -webkit-line-clamp: 1; }
+  .player.full .pl-play { width: 54px; height: 54px; }
+  .player.full .pl-play svg { width: 24px; height: 24px; }
+  .player.full .pl-ctrl .icon-btn { width: 44px; height: 44px; }
+  .player.full .pl-side .icon-btn { padding: 4px; }
+}
+
+@media (max-width: 760px) and (prefers-reduced-motion: reduce), (pointer: coarse) and (max-height: 500px) and (prefers-reduced-motion: reduce) {
   .ms-in, .ms-bars i, .player.full, .player.full .pl-panel { animation: none; }
   .fab.on::before { animation: none; }
   #app.mfull .vinyl { animation: none; }
@@ -278,14 +303,14 @@
 .android #set-folder-change, .android #lib-folder, .android #tags-pick-files, .android #tags-pick-folder { display: none; }
 
 /* ---------- lyrics, stats and sharing on a phone ---------- */
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
   .ly-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 12px 16px 4px; }
   .ly-actions { display: contents; }
   #ly-edit { grid-column: 2; grid-row: 1; }
   #ly-close { grid-column: 3; grid-row: 1; }
   .ly-sync { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; gap: 6px; }
   .ly-sync output { min-width: 0; padding: 0 4px; }
-  .ly-sync .btn { min-height: 36px; padding: 0 12px; }
+  .ly-sync .btn { min-height: 40px; padding: 0 12px; }
   .ly-line { font-size: clamp(22px, 6.4vw, 30px); }
   .ly-body { padding: 0 18px; }
 }
@@ -294,17 +319,17 @@
 .android #open { display: none; }
 
 @media (max-width: 340px) {
-  .tab { font-size: 10px; }
+  .tab { font-size: 10.5px; letter-spacing: -.01em; }
   .ms-hi b { font-size: 20px; }
 }
 
 /* ---------- song rows on a phone: the heart and the "more" button are always there (nothing opens by hovering) ---------- */
-@media (max-width: 760px) {
-  .lib-row { grid-template-columns: 24px 40px minmax(0, 1fr) 34px 34px 40px; gap: 6px; }
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  .lib-row { grid-template-columns: 24px 40px minmax(0, 1fr) 40px 40px 48px; gap: 6px; }
   .lib-act { display: flex; opacity: 1; order: 5; }
   .lib-act .icon-btn:not([data-act="more"]) { display: none; }      /* next, add and tags are in the "more" menu */
-  .lib-act .icon-btn[data-act="more"] { width: 34px; height: 34px; }
-  .lib-row .heart { order: 4; opacity: .5; }
+  .lib-act .icon-btn[data-act="more"] { width: 40px; height: 40px; }
+  .lib-row .heart { order: 4; opacity: .55; }
   .lib-row .heart.on { opacity: 1; }
 }
 

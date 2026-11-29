@@ -2,7 +2,7 @@
    a start page (last songs and albums, search bar, the week), a "More" page, and the full-screen player that opens from the small
    bar. The rest is the same program: the same views, the same player and the same vinyl, restyled by mobile.css. */
 (() => {
-  const mq = matchMedia("(max-width: 760px)");
+  const mq = matchMedia("(max-width: 760px), (pointer: coarse) and (max-height: 500px)");
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const app = document.getElementById("app");
   const player = document.getElementById("player");
@@ -278,7 +278,8 @@
   now.addEventListener("keydown", ev => { if ((ev.key === "Enter" || ev.key === " ") && !isFull() && ev.target === now) { ev.preventDefault(); openFull(); } });
   addEventListener("keydown", ev => {
     if (ev.key !== "Escape" || !isFull() || LY.open || q("#ctx")) return;
-    if (!q("#pl-queue-panel").classList.contains("hidden") || !q("#pl-eq-panel").classList.contains("hidden")) return;
+    if (!q("#pl-queue-panel").classList.contains("hidden") || !q("#pl-eq-panel").classList.contains("hidden") || !q("#pl-devices-panel").classList.contains("hidden")) return;
+    if (typeof anyDialogOpen === "function" && anyDialogOpen()) return;
     closeFull();
   });
 
@@ -324,8 +325,11 @@
     for (const [box, cancel] of [["smart-dialog", "#sm-cancel"], ["share-dialog", "#sh-close"], ["import-dialog", "#im-close"]]) {
       if (shown(box)) { q(cancel).click(); return true; }
     }
+    for (const box of ["tools-dialog", "wrapped-dialog", "batch-dialog", "connect-dialog"]) {
+      if (shown(box)) { document.getElementById(box).classList.add("hidden"); return true; }
+    }
     if (LY.open) { if (LY.editing) q("#ly-cancel").click(); else if (LY.picking) stopPicking(); else closeLyrics(); return true; }
-    if (shown("pl-queue-panel") || shown("pl-eq-panel")) { closePanels(); return true; }
+    if (shown("pl-queue-panel") || shown("pl-eq-panel") || shown("pl-devices-panel")) { closePanels(); return true; }
     if (isFull()) { closeFull(); return true; }
     if (app.classList.contains("sidebar-open") && innerWidth <= 760) { setSidebar(false); return true; }
     if (S.view === "library" && libraryBack()) return true;                          // an album or a playlist open, or a search typed
