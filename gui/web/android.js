@@ -21,15 +21,19 @@
     entry.reject(error);
   };
 
-  let methodNames = [];
-  try {
-    methodNames = JSON.parse(host.methods());
-  } catch (error) {
-    console.error("BurdamixAndroid init failed:", error);
-    const showBootError = () => {
+  let ready = false, bootTimer = 0;
+
+  const showBootError = error => {
+    if (typeof clearTimeout === "function") clearTimeout(bootTimer);
+    if (ready) return;
+    if (typeof console !== "undefined" && typeof console.error === "function") console.error("BurdamixAndroid init failed:", error);
+    if (typeof document === "undefined") return;
+    const mount = () => {
+      if (ready || document.getElementById("android-boot-error")) return;
       const splash = document.getElementById("splash");
       if (splash) splash.classList.add("gone");
       const box = document.createElement("div");
+      box.id = "android-boot-error";
       box.style.cssText = "position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:#0a0d0b;color:#eef2ee;font-family:system-ui,sans-serif;";
       const title = document.createElement("b");
       title.style.fontSize = "18px";
@@ -45,22 +49,55 @@
       box.append(title, detail, retry);
       document.body.append(box);
     };
-    if (document.body) showBootError();
-    else document.addEventListener("DOMContentLoaded", showBootError, { once: true });
-    return;
-  }
+    if (document.body) mount();
+    else if (typeof document.addEventListener === "function") document.addEventListener("DOMContentLoaded", mount, { once: true });
+  };
 
-  const api = {};
-  for (const name of methodNames) {
-    api[name] = (...args) => new Promise((resolve, reject) => {
-      const id = String(++last);
-      waiting.set(id, { resolve, reject });
-      try { host.call(id, name, JSON.stringify(args)); }
-      catch (error) { waiting.delete(id); reject(error); }
-    });
+  const finishBridge = methodNames => {
+    if (ready) return;
+    ready = true;
+    if (typeof clearTimeout === "function") clearTimeout(bootTimer);
+    if (typeof document !== "undefined") {
+      const oldErr = document.getElementById("android-boot-error");
+      if (oldErr) oldErr.remove();
+    }
+    const api = {};
+    for (const name of (Array.isArray(methodNames) ? methodNames : [])) {
+      api[name] = (...args) => new Promise((resolve, reject) => {
+        const id = String(++last);
+        waiting.set(id, { resolve, reject });
+        try { host.call(id, name, JSON.stringify(args)); }
+        catch (error) { waiting.delete(id); reject(error); }
+      });
+    }
+    window.pywebview = { platform: "android", api };
+    window.dispatchEvent(new Event("pywebviewready"));
+  };
+
+  window.__burdamixBridgeReady = methodsJson => {
+    try { finishBridge(JSON.parse(methodsJson)); }
+    catch (error) { showBootError(error); }
+  };
+  window.__burdamixBridgeError = msg => showBootError(new Error(msg || "Error interno al arrancar Python."));
+
+  if (typeof host.initBridge === "function") {
+    if (typeof setTimeout === "function") {
+      bootTimer = setTimeout(() => {
+        if (!ready) showBootError(new Error("El motor de Python tardó demasiado en iniciar."));
+      }, 95000);
+    }
+    try {
+      host.initBridge();
+    } catch (error) {
+      showBootError(error);
+    }
+  } else {
+    try {
+      finishBridge(JSON.parse(host.methods()));
+    } catch (error) {
+      showBootError(error);
+    }
   }
-  window.pywebview = { platform: "android", api };
-  window.dispatchEvent(new Event("pywebviewready"));
 
   window.__burdamixShortcut = function (name) {
     const run = () => {

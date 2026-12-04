@@ -35,19 +35,29 @@ function makeGroup(kind, name, tracks, order = "tracks", extra = {}) {
   };
 }
 
+let groupsMemo = null;
 function buildGroups() {
+  const pVer = typeof P !== "undefined" ? (P.tracksVer || 0) : 0;
+  const cVer = typeof P !== "undefined" ? (P.colVer || 0) : 0;
+  const tracks = typeof P !== "undefined" ? P.tracks : [];
+  if (groupsMemo && groupsMemo.pVer === pVer && groupsMemo.cVer === cVer
+      && groupsMemo.tracks === tracks && groupsMemo.mine === L.mine && groupsMemo.smart === L.smart) {
+    if (L.open && !L.byKey.has(L.open)) L.open = null;
+    return;
+  }
   const albums = new Map(), lists = new Map();
-  for (const t of P.tracks) {
+  for (const t of tracks) {
     const bucket = t.kind === "album" ? albums : t.kind === "playlist" ? lists : null;
     if (bucket && t.group) (bucket.get(t.group) || bucket.set(t.group, []).get(t.group)).push(t);
   }
   const mine = L.mine.map(p => makeGroup("playlist", p.name, p.ids.map(id => P.byId.get(id)).filter(Boolean), "keep", { mine: true, pid: p.id, customCover: p.cover_url || "" }));
   const smart = L.smart.map(s => makeGroup("playlist", s.name, s.ids.map(id => P.byId.get(id)).filter(Boolean), "keep", { smart: true, sid: s.id, builtin: s.builtin, def: s }));
   L.groups = {
-    albums: [...albums].map(([name, tracks]) => makeGroup("album", name, tracks)).sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title)),
-    playlists: [...mine, ...smart, ...[...lists].map(([name, tracks]) => makeGroup("playlist", name, tracks, "added")).sort((a, b) => a.title.localeCompare(b.title))],   // yours first
+    albums: [...albums].map(([name, ts]) => makeGroup("album", name, ts)).sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title)),
+    playlists: [...mine, ...smart, ...[...lists].map(([name, ts]) => makeGroup("playlist", name, ts, "added")).sort((a, b) => a.title.localeCompare(b.title))],   // yours first
   };
   L.byKey = new Map([...L.groups.albums, ...L.groups.playlists].map(g => [g.key, g]));
+  groupsMemo = { pVer, cVer, tracks, mine: L.mine, smart: L.smart };
   if (L.open && !L.byKey.has(L.open)) L.open = null;
 }
 
@@ -133,8 +143,13 @@ function renderLibrary() {
   $(".dd", $(".lib-tools")).classList.toggle("hidden", crate || detail);       // the sort only orders lists of songs
   $("#lib-q").placeholder = crate ? (L.tab === "albums" ? "Buscar álbumes" : "Buscar playlists") : "Buscar canciones";
   if (crate) { $("#lib-empty").classList.add("hidden"); renderCrate(); }
-  else if (detail) { renderDetail(); renderSongList(); }
-  else renderSongList();
+  else {
+    crateState = null;
+    const crateEl = $("#crate");
+    if (crateEl) { crateEl.innerHTML = ""; crateEl.style.paddingLeft = ""; crateEl.style.paddingRight = ""; }
+    if (detail) { renderDetail(); renderSongList(); }
+    else renderSongList();
+  }
   paintCount();
 }
 
@@ -152,12 +167,78 @@ function visibleGroups() {
   return (L.groups[L.tab] || []).filter(g => !q || norm(`${g.title} ${g.artist} ${g.name}`).includes(q));
 }
 
+const CRATE_THRESHOLD = 50, CRATE_OVERSCAN = 8;
+let crateState = null;
+
+function renderCrateEntry(entry, playing) {
+  if (entry.action === "new") {
+    return `<button type="button" class="crate-item new" role="option" data-key="new" title="Crear una playlist">
+      <span class="sleeve"><span class="new-art"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></span><b>Nueva playlist</b><span class="muted small">Con las canciones que quieras</span></button>`;
+  }
+  if (entry.action === "newsmart") {
+    return `<button type="button" class="crate-item new" role="option" data-key="newsmart" title="Crear una playlist inteligente">
+      <span class="sleeve"><span class="new-art">${ICON_BOLT}</span></span><b>Playlist inteligente</b><span class="muted small">Con reglas: se llena sola</span></button>`;
+  }
+  if (entry.action === "import") {
+    return `<button type="button" class="crate-item new" role="option" data-key="import" title="Importar una playlist que te compartieron">
+      <span class="sleeve"><span class="new-art">${ICON_IMPORT}</span></span><b>Importar</b><span class="muted small">Con un código o una tarjeta</span></button>`;
+  }
+  const g = entry.group;
+  const isPlaying = !!(playing && g.ids.includes(playing));
+  return `<button type="button" class="crate-item${isPlaying ? " playing" : ""}" role="option" data-key="${esc(g.key)}" title="${esc(g.title)}">
+      <span class="sleeve"${labelStyle(g)}>${DISC}${groupArt(g)}${g.smart ? `<i class="bolt" aria-hidden="true">${ICON_BOLT}</i>` : ""}</span><b>${esc(g.title)}</b><span class="muted small">${esc(groupSub(g))}</span></button>`;
+}
+
+function renderCrateSlice(force = false, targetLeft = null) {
+  const crate = $("#crate");
+  if (!crate || !crateState || !crateState.virtual) return false;
+  const maxBoxW = ($("#lib-scroll") && $("#lib-scroll").clientWidth) || window.innerWidth || 390;
+  const rawW = crate.clientWidth || maxBoxW;
+  const viewW = Math.min(rawW, maxBoxW + 60);
+  const step = crateState.stepPx;
+  const left = targetLeft !== null ? targetLeft : crate.scrollLeft;
+  const relLeft = Math.max(0, left - crateState.basePadL);
+  const visible = Math.ceil(viewW / step);
+  const start = Math.max(0, Math.floor(relLeft / step) - CRATE_OVERSCAN);
+  const end = Math.min(crateState.entries.length, Math.max(start + 1, start + visible + CRATE_OVERSCAN * 2));
+  if (!force && start === crateState.start && end === crateState.end) return false;
+  crateState.start = start;
+  crateState.end = end;
+  crate.style.paddingLeft = (crateState.basePadL + start * step) + "px";
+  crate.style.paddingRight = (crateState.basePadR + Math.max(0, crateState.entries.length - end) * step) + "px";
+  let html = "";
+  for (let i = start; i < end; i++) {
+    html += renderCrateEntry(crateState.entries[i], crateState.playing);
+  }
+  crate.innerHTML = html;
+  if (!crateState.calibrated && crate.firstElementChild) {
+    const first = crate.firstElementChild;
+    const w = first.offsetWidth;
+    const cs = getComputedStyle(first);
+    const ml = parseFloat(cs.marginLeft) || 0;
+    const mr = parseFloat(cs.marginRight) || 0;
+    const gap = parseFloat(getComputedStyle(crate).columnGap || getComputedStyle(crate).gap) || 0;
+    if (w >= 80 && w < 400) {
+      crateState.calibrated = true;
+      const measured = Math.max(40, Math.round(w + ml + mr + gap));
+      if (Math.abs(measured - crateState.stepPx) >= 1) {
+        crateState.stepPx = measured;
+        crate.style.paddingLeft = (crateState.basePadL + start * measured) + "px";
+        crate.style.paddingRight = (crateState.basePadR + Math.max(0, crateState.entries.length - end) * measured) + "px";
+      }
+    }
+  }
+  return true;
+}
+
 function renderCrate() {
   const crate = $("#crate"), list = visibleGroups(), empty = $("#lib-empty");
   const addTile = L.tab === "playlists" && !P.q.trim();         // the first sleeve of the playlists makes a new one
   empty.classList.toggle("hidden", !!list.length || addTile);
   $("#crate-box").classList.toggle("hidden", !list.length && !addTile);
   if (!list.length && !addTile) {
+    crateState = null;
+    crate.style.paddingLeft = ""; crate.style.paddingRight = "";
     crate.innerHTML = "";
     const none = !(L.groups[L.tab] || []).length;
     empty.innerHTML = `<div class="panel-ic">${ICONS.search}</div><div class="panel-body"><h3>${none ? (L.tab === "albums" ? "Todavía no tienes álbumes" : "Todavía no tienes playlists") : `Nada coincide con «${esc(P.q)}»`}</h3>
@@ -167,16 +248,33 @@ function renderCrate() {
     return;
   }
   const playing = current() && current().id;
-  const newTile = addTile ? `<button type="button" class="crate-item new" role="option" data-key="new" title="Crear una playlist">
-      <span class="sleeve"><span class="new-art"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></span><b>Nueva playlist</b><span class="muted small">Con las canciones que quieras</span></button>
-    <button type="button" class="crate-item new" role="option" data-key="newsmart" title="Crear una playlist inteligente">
-      <span class="sleeve"><span class="new-art">${ICON_BOLT}</span></span><b>Playlist inteligente</b><span class="muted small">Con reglas: se llena sola</span></button>
-    <button type="button" class="crate-item new" role="option" data-key="import" title="Importar una playlist que te compartieron">
-      <span class="sleeve"><span class="new-art">${ICON_IMPORT}</span></span><b>Importar</b><span class="muted small">Con un código o una tarjeta</span></button>` : "";
-  crate.innerHTML = newTile + list.map(g => `<button type="button" class="crate-item${g.ids.includes(playing) ? " playing" : ""}" role="option" data-key="${esc(g.key)}" title="${esc(g.title)}">
-      <span class="sleeve"${labelStyle(g)}>${DISC}${groupArt(g)}${g.smart ? `<i class="bolt" aria-hidden="true">${ICON_BOLT}</i>` : ""}</span><b>${esc(g.title)}</b><span class="muted small">${esc(groupSub(g))}</span></button>`).join("");
-  const target = L.focus && $$(".crate-item", crate).find(el => el.dataset.key === L.focus);
-  crate.scrollLeft = target ? target.offsetLeft + target.offsetWidth / 2 - crate.clientWidth / 2 : 0;
+  const entries = [];
+  if (addTile) {
+    entries.push({ key: "new", action: "new" }, { key: "newsmart", action: "newsmart" }, { key: "import", action: "import" });
+  }
+  for (const g of list) entries.push({ key: g.key, group: g });
+  if (entries.length <= CRATE_THRESHOLD) {
+    crateState = null;
+    crate.style.paddingLeft = ""; crate.style.paddingRight = "";
+    crate.innerHTML = entries.map(e => renderCrateEntry(e, playing)).join("");
+    const target = L.focus && $$(".crate-item", crate).find(el => el.dataset.key === L.focus);
+    crate.scrollLeft = target ? target.offsetLeft + target.offsetWidth / 2 - crate.clientWidth / 2 : 0;
+    layoutCrate();
+    return;
+  }
+  crate.style.paddingLeft = ""; crate.style.paddingRight = "";
+  const crateCs = getComputedStyle(crate);
+  const basePadL = Math.max(0, Math.round(parseFloat(crateCs.paddingLeft) || 0));
+  const basePadR = Math.max(0, Math.round(parseFloat(crateCs.paddingRight) || 0));
+  const stepPx = crateState && crateState.calibrated ? crateState.stepPx : (window.innerWidth <= 760 ? 119 : 168);
+  let focusIdx = L.focus ? entries.findIndex(e => e.key === L.focus) : 0;
+  if (focusIdx < 0) focusIdx = 0;
+  const maxBoxW = ($("#lib-scroll") && $("#lib-scroll").clientWidth) || window.innerWidth || 390;
+  const viewW = Math.min(crate.clientWidth || maxBoxW, maxBoxW + 60);
+  const targetLeft = Math.max(0, basePadL + focusIdx * stepPx + stepPx / 2 - viewW / 2);
+  crateState = { virtual: true, entries, start: -1, end: -1, stepPx, calibrated: false, basePadL, basePadR, playing };
+  renderCrateSlice(true, targetLeft);
+  crate.scrollLeft = targetLeft;
   layoutCrate();
 }
 
@@ -188,6 +286,7 @@ function layoutCrate() {
   crateFrame = requestAnimationFrame(() => {
     const crate = $("#crate");
     if (!crate || !crate.clientWidth) return;
+    if (crateState && crateState.virtual) renderCrateSlice(false);
     const middle = crate.scrollLeft + crate.clientWidth / 2;
     const children = [...crate.children];
     // Phase 1: batch all DOM geometric reads before writing any styles (zero layout thrashing)
@@ -214,7 +313,15 @@ function layoutCrate() {
 }
 
 function crateStep(by) {
-  const crate = $("#crate"), items = [...crate.children], at = items.findIndex(el => el.dataset.key === L.focus);
+  const crate = $("#crate");
+  if (crateState && crateState.virtual) {
+    const entries = crateState.entries, at = entries.findIndex(e => e.key === L.focus);
+    const idx = clamp((at < 0 ? 0 : at) + by, 0, entries.length - 1);
+    const targetLeft = Math.max(0, crateState.basePadL + idx * crateState.stepPx + crateState.stepPx / 2 - crate.clientWidth / 2);
+    crate.scrollTo({ left: targetLeft, behavior: "smooth" });
+    return;
+  }
+  const items = [...crate.children], at = items.findIndex(el => el.dataset.key === L.focus);
   const next = items[clamp((at < 0 ? 0 : at) + by, 0, items.length - 1)];
   if (next) crate.scrollTo({ left: next.offsetLeft + next.offsetWidth / 2 - crate.clientWidth / 2, behavior: "smooth" });
 }

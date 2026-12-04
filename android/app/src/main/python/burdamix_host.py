@@ -147,6 +147,25 @@ def start(files_dir, music_dir, ffmpeg, lib_dirs, share_dir=None, old_music_dir=
     _api._is_on_wifi = _is_on_wifi
 
 
+def update_music_dirs(primary_dir, extra_json=None):
+    """Promote downloads/extra directories live after Android storage permission is granted."""
+    import const
+    if isinstance(primary_dir, str) and primary_dir.strip():
+        const.DOWNLOADS_DIR = primary_dir.strip()
+        try:
+            os.makedirs(const.DOWNLOADS_DIR, exist_ok=True)
+        except OSError:
+            pass
+    if extra_json is not None:
+        os.environ["BURDAMIX_EXTRA_MUSIC_DIRS"] = str(extra_json)
+    api = _api
+    if api is not None:
+        apply_fn = getattr(api, "_apply_settings", None)
+        if callable(apply_fn):
+            apply_fn()
+    return True
+
+
 def busy():
     """Whether a download or a tag job is running. The service that keeps the app alive in the background asks this every few
     seconds and stops itself when the answer is no, so it never outlives the work (even if the page is gone)."""

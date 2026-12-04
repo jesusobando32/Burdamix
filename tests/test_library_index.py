@@ -129,3 +129,91 @@ def test_cover_disk_cache_persists_across_media_server_instances(tmp_path, monke
     s2 = library.MediaServer(lib, cover_cache_dir=str(cover_dir))
     jpg2 = s2._small_cover(path)
     assert jpg2 == jpg1 and calls == 1
+
+
+def test_quick_listing_preserves_extra_folder_meta_and_survives_primary_promotion(tmp_path, monkeypatch):
+    db_path = tmp_path / "library.db"
+    priv_dir = tmp_path / "private_music"
+    pub_dir = tmp_path / "Music" / "Burdamix"
+    extra_dir = tmp_path / "BurdaMusic"
+    priv_dir.mkdir(parents=True)
+    _make_file(pub_dir, "tracks/PubSong.mp3")
+    _make_file(extra_dir, "ExtraSong.mp3")
+
+    monkeypatch.setattr(
+        library.tagwriter,
+        "read_tags",
+        lambda p: TagInfo(path=p, title=os.path.splitext(os.path.basename(p))[0], artist="Art", duration=120.0),
+    )
+
+    lib1 = library.Library(index_path=str(db_path))
+    scanned = lib1.scan(str(priv_dir), extra_folders=(str(pub_dir), str(extra_dir)))
+    assert len(scanned) == 2
+    lib1.close()
+
+    # App restarts after storage permission is granted and promotes pub_dir to primary
+    lib2 = library.Library(index_path=str(db_path))
+    quick = lib2.quick_listing(str(pub_dir), extra_folders=(str(extra_dir),))
+    by_title = {t["title"]: t for t in quick}
+    assert set(by_title) == {"PubSong", "ExtraSong"}
+    assert by_title["PubSong"]["external"] is False and by_title["PubSong"]["source_folder"] == "Burdamix"
+    assert by_title["ExtraSong"]["external"] is True and by_title["ExtraSong"]["source_folder"] == "BurdaMusic"
+    lib2.close()
+
+
+def test_scan_preserves_cached_extra_folder_on_permission_error_while_pruning_deleted_and_removed(tmp_path, monkeypatch):
+    db_path = tmp_path / "library.db"
+    main_dir = tmp_path / "Music" / "Burdamix"
+    extra_dir = tmp_path / "BurdaMusic"
+    _make_file(main_dir, "tracks/Keep.mp3")
+    gone_file = _make_file(main_dir, "tracks/Gone.mp3")
+    _make_file(extra_dir, "ExtOne.mp3")
+    _make_file(extra_dir, "ExtTwo.mp3")
+
+    monkeypatch.setattr(
+        library.tagwriter,
+        "read_tags",
+        lambda p: TagInfo(path=p, title=os.path.splitext(os.path.basename(p))[0], artist="Art", duration=90.0),
+    )
+
+    lib = library.Library(index_path=str(db_path))
+    first = lib.scan(str(main_dir), extra_folders=(str(extra_dir),))
+    assert len(first) == 4
+
+    os.remove(gone_file)
+    real_scandir = library.os.scandir
+
+    def fake_scandir(path):
+        if os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(str(extra_dir))):
+            raise PermissionError("Permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(library.os, "scandir", fake_scandir)
+    after_perm_hiccup = lib.scan(str(main_dir), extra_folders=(str(extra_dir),))
+    assert {t["title"] for t in after_perm_hiccup} == {"Keep", "ExtOne", "ExtTwo"}
+
+    # Removing extra_dir from extra_folders prunes its songs cleanly
+    after_removed = lib.scan(str(main_dir), extra_folders=())
+    assert {t["title"] for t in after_removed} == {"Keep"}
+    lib.close()
+
+
+def test_extra_folder_add_reports_needs_storage_permission_when_unreadable(tmp_path, monkeypatch):
+    from gui import backend
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    api = backend.Api()
+    target = tmp_path / "BlockedFolder"
+    target.mkdir()
+
+    real_listdir = os.listdir
+
+    def fake_listdir(p):
+        if os.path.normcase(os.path.abspath(str(p))) == os.path.normcase(os.path.abspath(str(target))):
+            raise PermissionError("EACCES")
+        return real_listdir(p)
+
+    monkeypatch.setattr(backend.os, "listdir", fake_listdir)
+    res = api.extra_folder_add(str(target))
+    assert res["ok"] is False and res.get("needs_storage_permission") is True
+

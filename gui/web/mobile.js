@@ -70,14 +70,61 @@
   const greeting = () => { const h = new Date().getHours(); return h < 6 ? "Buenas noches" : h < 13 ? "Buenos días" : h < 20 ? "Buenas tardes" : "Buenas noches"; };
   const card = (t, extra = "") => `<button type="button" class="ms-card" data-play="${esc(t.id)}"><span class="ms-cov">${sleeveArt(t)}${extra}</span><b>${esc(t.title)}</b><small>${esc(t.artist || "Artista desconocido")}</small></button>`;
   const sleeve = g => `<button type="button" class="ms-card ms-sleeve" data-album="${esc(g.key)}"><span class="ms-wrap"><i class="ms-rec"${g.cover && g.cover.cover_url ? ` style="--cover:url('${esc(g.cover.cover_url)}')"` : ""}></i><span class="ms-cov">${sleeveArt(g.cover)}</span></span><b>${esc(g.title)}</b><small>${esc(g.artist)}</small></button>`;
-  let listed = [], tries = 0;
+  let listed = [], startMode = "", startPollTimer = 0;
+
+  function pollStartReady() {
+    if (!P.ready) {
+      startPollTimer = setTimeout(pollStartReady, 500);
+      return;
+    }
+    startPollTimer = 0;
+    if (S.view === "start") renderStart();
+  }
+
+  function topNewestTracks(tracks, limit = 64) {
+    const top = [];
+    let minAdded = Infinity;
+    for (let i = 0; i < tracks.length; i++) {
+      const t = tracks[i];
+      const a = t.added || 0;
+      if (top.length < limit) {
+        top.push(t);
+        if (a < minAdded) minAdded = a;
+      } else if (a > minAdded) {
+        top.sort((x, y) => (y.added || 0) - (x.added || 0));
+        top[top.length - 1] = t;
+        minAdded = top.reduce((m, x) => Math.min(m, x.added || 0), Infinity);
+      }
+    }
+    top.sort((x, y) => (y.added || 0) - (x.added || 0));
+    return top;
+  }
 
   function renderStart() {
     const box = q("#start-scroll");
     const loading = !P.ready;
-    if (!loading && P.tracks.length) buildGroups();
+    const shell = `
+      <div class="ms-top ms-in"><span class="ms-logo"><img src="logo.png" alt=""></span><div class="ms-hi"><small>${greeting()}</small><b>Burdamix</b></div>
+        <button type="button" class="ms-round" data-go="stats" aria-label="Estadísticas">${ic.chart}</button></div>
+      <button type="button" class="ms-search ms-in" style="--k:1" data-go="search">${ic.search}<span>Buscar o pegar un enlace…</span><i>${ic.arrow}</i></button>
+      <div class="ms-chips ms-in" style="--k:2">
+        <button type="button" class="ms-chip" data-act="shuffle">${ic.shuffle}Aleatorio</button>
+        <button type="button" class="ms-chip" data-go="likes">${ic.heart}Me gusta</button>
+        <button type="button" class="ms-chip" data-go="home">${ic.dl}Descargar</button></div>`;
+    if (loading) {
+      if (startMode !== "loading" || !box.children.length) {
+        box.innerHTML = `${shell}<div id="ms-body"><div class="ms-wait ms-in" style="--k:3"><i></i><i></i><i></i></div></div>`;
+        startMode = "loading";
+      }
+      clearTimeout(startPollTimer);
+      startPollTimer = setTimeout(pollStartReady, 500);
+      return;
+    }
+    clearTimeout(startPollTimer);
+    startPollTimer = 0;
+    if (P.tracks.length) buildGroups();
     const recent = P.recent.map(trackOf).filter(Boolean);
-    const fresh = [...P.tracks].sort((a, b) => b.added - a.added);
+    const fresh = recent.length ? [] : topNewestTracks(P.tracks, 64);
     const songs = (recent.length ? recent : fresh).slice(0, 12);
     listed = songs.map(t => t.id);
     const albums = [], seen = new Set();
@@ -86,24 +133,30 @@
       if (g && !seen.has(g.key)) { seen.add(g.key); albums.push(g); }
       if (albums.length >= 8) break;
     }
-    const empty = !loading && !P.tracks.length;
-    box.innerHTML = `
-      <div class="ms-top ms-in"><span class="ms-logo"><img src="logo.png" alt=""></span><div class="ms-hi"><small>${greeting()}</small><b>Burdamix</b></div>
-        <button type="button" class="ms-round" data-go="stats" aria-label="Estadísticas">${ic.chart}</button></div>
-      <button type="button" class="ms-search ms-in" style="--k:1" data-go="search">${ic.search}<span>Buscar o pegar un enlace…</span><i>${ic.arrow}</i></button>
-      <div class="ms-chips ms-in" style="--k:2">
-        <button type="button" class="ms-chip" data-act="shuffle">${ic.shuffle}Aleatorio</button>
-        <button type="button" class="ms-chip" data-go="likes">${ic.heart}Me gusta</button>
-        <button type="button" class="ms-chip" data-go="home">${ic.dl}Descargar</button></div>
-      ${loading ? '<div class="ms-wait ms-in" style="--k:3"><i></i><i></i><i></i></div>' : empty ? `
+    const empty = !P.tracks.length;
+    const sig = `ready|${empty ? "0" : "1"}|${recent.length ? "r" : "f"}|${songs.map(t => t.id).join(",")}|${albums.map(g => g.key).join(",")}`;
+    if (startMode === sig && box.children.length) return;
+    const bodyHtml = empty ? `
       <div class="ms-empty ms-in" style="--k:3"><b>Aún no tienes canciones</b><p>Pulsa el botón de descarga, busca una canción o pega un enlace de Spotify, y aquí aparecerá lo que escuches.</p></div>` : `
       <div class="ms-sec ms-in" style="--k:3"><h2>${recent.length ? "Seguir escuchando" : "Añadidas hace poco"}</h2><button type="button" data-go="library">Ver todo</button></div>
       <div class="ms-hs ms-in" style="--k:4">${songs.map(t => card(t)).join("")}</div>
       ${albums.length ? `<div class="ms-sec ms-in" style="--k:5"><h2>${recent.length ? "Álbumes recientes" : "Álbumes"}</h2><button type="button" data-go="albums">Ver todo</button></div>
       <div class="ms-hs ms-in" style="--k:6">${albums.map(sleeve).join("")}</div>` : ""}
-      <div id="ms-week"></div>`}`;
-    if (loading && tries++ < 60) setTimeout(() => { if (S.view === "start") renderStart(); }, 400);
-    if (!loading && !empty) paintWeek();
+      <div id="ms-week"></div>`;
+    if (startMode === "loading" && box.querySelector(".ms-top")) {
+      const oldWait = box.querySelector(".ms-wait");
+      if (oldWait) oldWait.remove();
+      const oldBody = box.querySelector("#ms-body");
+      if (oldBody) oldBody.remove();
+      const nextBody = document.createElement("div");
+      nextBody.id = "ms-body";
+      nextBody.innerHTML = bodyHtml;
+      box.append(nextBody);
+    } else {
+      box.innerHTML = `${shell}<div id="ms-body">${bodyHtml}</div>`;
+    }
+    startMode = sig;
+    if (!empty) paintWeek();
   }
 
   async function paintWeek() {
@@ -133,12 +186,17 @@
 
   window.renderStart = renderStart;
   window.__burdamixPermissionsGranted = () => {
+    const h = window.BurdamixAndroid;
+    if (h && typeof h.consumePermissionsRefresh === "function") {
+      try { h.consumePermissionsRefresh(); } catch (e) { /* safe */ }
+    }
     if (typeof Player !== "undefined" && typeof Player.refresh === "function") {
       Player.refresh().then(() => {
         if (S.view === "start") renderStart();
         else if (S.view === "library" && typeof renderLibrary === "function") renderLibrary();
       }).catch(() => {});
     }
+    if (S.view === "settings" && typeof loadSettings === "function") loadSettings();
   };
   /* ---------- the "More" page ---------- */
   const MORE = [

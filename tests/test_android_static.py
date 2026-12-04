@@ -352,3 +352,67 @@ def test_v3_features_wired_in_android_and_web():
     for eid in ('id="pl-devices"', 'id="eq-auto-device"', 'id="extra-folders-card"', 'id="tags-scan-incomplete"'):
         assert eid in html
 
+
+def test_startup_stays_on_inicio_and_awaits_bridge_without_flicker():
+    app_js = read(WEB, "app.js")
+    assert 'if (st && st.configured === false) { show("tutorial")' not in app_js
+    assert "await apiReady" in app_js
+
+    mobile_js = read(WEB, "mobile.js")
+    assert "tries++" not in mobile_js
+    assert 'startMode !== "loading"' in mobile_js
+    assert "ms-top" in mobile_js and "consumePermissionsRefresh" in mobile_js
+
+    player_js = read(WEB, "player.js")
+    assert "libPromise" in player_js and "libRescanQueued" in player_js
+    assert "consumePermissionsRefresh" in player_js
+    assert "} finally {\n      P.ready = true;" in player_js or "} finally {\r\n      P.ready = true;" in player_js
+
+    android_js = read(WEB, "android.js")
+    activity_kt = read(KOTLIN, "WebActivity.kt")
+    storage_kt = read(KOTLIN, "Storage.kt")
+    for hook in ("initBridge", "__burdamixBridgeReady", "__burdamixBridgeError"):
+        assert hook in android_js and hook in activity_kt
+    assert "fun consumePermissionsRefresh(" in activity_kt
+    extra_body = storage_kt.split("fun extraMusicDirs(", 1)[1].split("\n    }", 1)[0]
+    assert "it.exists()" not in extra_body
+
+
+def test_storage_promotion_folder_picker_and_optional_persistent_signing():
+    host_py = read(APP, "python", "burdamix_host.py")
+    assert "def update_music_dirs(" in host_py
+
+    storage_kt = read(KOTLIN, "Storage.kt")
+    assert "fun hasAllFilesAccess(" in storage_kt
+
+    activity_kt = read(KOTLIN, "WebActivity.kt")
+    assert "EXTRA_INITIAL_URI" in activity_kt
+    assert "__burdamixFolderPickError" in activity_kt
+    assert "syncMusicDirsToPython" in activity_kt
+
+    app_js = read(WEB, "app.js")
+    assert "needs_storage_permission" in app_js and "__burdamixFolderPickError" in app_js
+
+    player_js = read(WEB, "player.js")
+    assert "libFreshMs" in player_js
+
+    gradle_kts = read(ROOT, "android", "app", "build.gradle.kts")
+    android_yml = read(ROOT, ".github", "workflows", "android.yml")
+    assert "BURDAMIX_KEYSTORE_PATH" in gradle_kts and "BURDAMIX_KEYSTORE_PATH" in android_yml
+
+
+def test_low_end_10k_library_optimizations_contracts():
+    crate_js = read(WEB, "crate.js")
+    assert "groupsMemo" in crate_js and "crateState" in crate_js and "CRATE_THRESHOLD" in crate_js
+
+    mobile_js = read(WEB, "mobile.js")
+    assert "topNewestTracks" in mobile_js
+
+    player_js = read(WEB, "player.js")
+    assert "baseSortCache" in player_js and "Intl.Collator" in player_js
+    for tok in ("QUEUE_PAGE", "nativeWindowSlice", "maybeReplenishNativeWindow", "sliceUpcoming", "ratio >= 0.8"):
+        assert tok in player_js
+
+
+
+

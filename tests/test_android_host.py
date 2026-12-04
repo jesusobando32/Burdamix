@@ -95,3 +95,24 @@ def test_moving_to_the_same_folder_or_from_a_missing_one_does_nothing(tmp_path):
     assert host.migrate_music(folder, folder, None) == 0
     assert host.migrate_music(str(tmp_path / "nada"), folder, None) == 0
     assert os.path.isfile(os.path.join(folder, "tracks", "A.mp3"))
+
+
+def test_update_music_dirs_promotes_primary_folder_and_reapplies_api_settings(tmp_path, monkeypatch):
+    import const
+
+    class ApplyingApi(FakeApi):
+        applied = 0
+
+        def _apply_settings(self):
+            self.applied += 1
+
+    api = ApplyingApi()
+    monkeypatch.setattr(host, "_api", api)
+    new_primary = str(tmp_path / "Music" / "Burdamix")
+    extra = json.dumps([str(tmp_path / "OldPrivate")])
+    assert host.update_music_dirs(new_primary, extra) is True
+    assert const.DOWNLOADS_DIR == new_primary
+    assert os.path.isdir(new_primary)
+    assert os.environ.get("BURDAMIX_EXTRA_MUSIC_DIRS") == extra
+    assert api.applied == 1
+

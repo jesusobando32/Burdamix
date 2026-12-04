@@ -57,6 +57,9 @@ object Storage {
         (context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir).resolve("Burdamix")
 
     @JvmStatic
+    fun hasAllFilesAccess(): Boolean = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
+
+    @JvmStatic
     fun hasReadAudioPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= 33) {
             context.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -92,7 +95,7 @@ object Storage {
     @JvmStatic
     fun extraMusicDirs(context: Context, primary: File): List<File> {
         val candidates = listOf(publicMusicDir(), legacyMusicDir(context))
-        return candidates.filter { it.absolutePath != primary.absolutePath && it.exists() && it.isDirectory }
+        return candidates.filter { it.absolutePath != primary.absolutePath }
     }
 
     /** Publish an audio file into public `Music/Burdamix/<relativeSubdir>` via MediaStore on Android 10+ so it survives uninstall. */

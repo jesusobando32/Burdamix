@@ -52,6 +52,23 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      - name: Decode persistent signing keystore (if configured)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/burdamix-signing.jks"
+            {
+              echo "BURDAMIX_KEYSTORE_PATH=$RUNNER_TEMP/burdamix-signing.jks"
+              echo "BURDAMIX_KEYSTORE_PASS=${ANDROID_KEYSTORE_PASS:-}"
+              echo "BURDAMIX_KEY_ALIAS=${ANDROID_KEY_ALIAS:-}"
+              echo "BURDAMIX_KEY_PASS=${ANDROID_KEY_PASS:-}"
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: Build the debug APK
         run: gradle -p android assembleDebug --stacktrace
 

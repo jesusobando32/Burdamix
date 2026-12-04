@@ -35,6 +35,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+
+    signingConfigs {
+        getByName("debug") {
+            val ksPath = System.getenv("BURDAMIX_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).isFile) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("BURDAMIX_KEYSTORE_PASS") ?: ""
+                keyAlias = System.getenv("BURDAMIX_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("BURDAMIX_KEY_PASS") ?: ""
+            }
+        }
+    }
 }
 
 // The ffmpeg executable of youtubedl-android links against libc++_shared.so but does not ship it, so the app must. It is copied

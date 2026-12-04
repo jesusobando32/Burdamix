@@ -94,3 +94,50 @@ def test_api_trim_memory_and_library_quick(tmp_path, monkeypatch):
     assert len(api._media._covers) == 0
     quick = api.library_quick()
     assert isinstance(quick, dict) and "tracks" in quick
+
+
+def test_collections_get_and_liked_ids_avoid_duplicate_key_hashing_and_empty_normalization(tmp_path, monkeypatch):
+    import collections_store
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    api = backend.Api()
+    try:
+        sample_items = [
+            {"id": f"id{i}", "path": str(tmp_path / f"song_{i}.mp3"), "title": f"S{i}", "artist": f"A{i}", "album": "Al", "kind": "album", "added": float(i), "duration": 180}
+            for i in range(6)
+        ]
+        monkeypatch.setattr(api._library, "listing", lambda: list(sample_items))
+
+        # 1) When nothing is liked, _liked_ids fast-paths without calling _identity()
+        ident_calls = 0
+
+        def counting_identity(item):
+            nonlocal ident_calls
+            ident_calls += 1
+            return backend.Api._identity(item)
+
+        monkeypatch.setattr(api, "_identity", counting_identity)
+        assert api._liked_ids(sample_items) == set()
+        assert ident_calls == 0
+
+        # 2) collections_get builds collections_store.key once per track (not twice across collections_get + _liked_ids)
+        first_key = collections_store.key(sample_items[0]["path"])
+        api._collections.liked.add(first_key)
+        api._collections.playlists.append({"id": "pl1", "name": "Lista", "paths": [first_key, collections_store.key(sample_items[2]["path"])]})
+
+        key_calls = 0
+        real_key = collections_store.key
+
+        def counting_key(path):
+            nonlocal key_calls
+            key_calls += 1
+            return real_key(path)
+
+        monkeypatch.setattr(collections_store, "key", counting_key)
+        col = api.collections_get()
+        assert col["liked"] == ["id0"]
+        assert len(col["playlists"]) == 1 and col["playlists"][0]["ids"] == ["id0", "id2"]
+        assert key_calls == len(sample_items)
+    finally:
+        api._library.close()

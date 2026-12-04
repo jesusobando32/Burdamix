@@ -37,9 +37,12 @@ import com.chaquo.python.Python
 import com.yausername.ffmpeg.FFmpeg
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The window of Burdamix: a WebView showing `gui/web` (assets) backed by Python (Chaquopy) and
@@ -51,12 +54,15 @@ import java.util.concurrent.TimeUnit
 class WebActivity : Activity() {
     private lateinit var web: WebView
     @Volatile private var host: PyObject? = null
-    private val hostReady = CompletableFuture<PyObject>()
+    @Volatile private var hostReady = CompletableFuture<PyObject>()
     private val bridgePool = Executors.newFixedThreadPool(4)
     private val initPool = Executors.newSingleThreadExecutor()
     private var fileChooser: ValueCallback<Array<Uri>>? = null
     private var pendingCamera: PermissionRequest? = null
     @Volatile private var waitingStorage = false
+    @Volatile private var hadReadAudioPermission = false
+    @Volatile private var hadAllFilesAccess = false
+    private val pendingPermissionsRefresh = AtomicBoolean(false)
     @Volatile private var uiVisible = false
     @Volatile private var pageLoaded = false
     @Volatile private var pendingSharedText: String? = null
@@ -72,40 +78,10 @@ class WebActivity : Activity() {
         Platform.init(applicationContext)
         captureSharedIntent(intent)
 
-        // Initialize Python backend & FFmpeg off the UI thread so cold start never triggers an ANR.
-        initPool.execute {
-            try {
-                val pyHost = Python.getInstance().getModule("burdamix_host")
-                val primaryMusic = Storage.primaryMusicDir(applicationContext)
-                val old = Storage.privateMusic(this)
-                val extraMusic = Storage.extraMusicDirs(applicationContext, primaryMusic)
-                val ffmpegLibs = noBackupFilesDir.resolve("youtubedl-android/packages/ffmpeg/usr/lib").path
-                val libPath = "${applicationInfo.nativeLibraryDir}:$ffmpegLibs"
-                val ffmpegBin = "${applicationInfo.nativeLibraryDir}/libffmpeg.so"
-                val extraJson = JSONArray(extraMusic.map { it.path }).toString()
-                val appVer = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }.getOrElse { "" }
-                pyHost.callAttr(
-                    "start",
-                    filesDir.path,
-                    primaryMusic.path,
-                    ffmpegBin,
-                    libPath,
-                    cacheDir.resolve("share").path,
-                    old.path,
-                    cacheDir.path,
-                    extraJson,
-                    appVer,
-                )
-                host = pyHost
-                hostReady.complete(pyHost)
-            } catch (error: Throwable) {
-                Log.e("Burdamix", "Failed to start Python host", error)
-                hostReady.completeExceptionally(error)
-            }
-            runCatching { FFmpeg.getInstance().init(application) }
-                .onFailure { Log.w("Burdamix", "FFmpeg async init warning: ${it.message}") }
-        }
+        startPythonHost(hostReady)
 
+        hadReadAudioPermission = Storage.hasReadAudioPermission(applicationContext)
+        hadAllFilesAccess = Storage.hasAllFilesAccess() || Storage.canWriteDirectly(Storage.publicMusicDir())
         requestRuntimePermissionsIfNeeded()
 
         val assets = WebViewAssetLoader.Builder()
@@ -256,8 +232,97 @@ class WebActivity : Activity() {
         }
     }
 
+    private fun startPythonHost(targetFuture: CompletableFuture<PyObject>) {
+        // Initialize Python backend & FFmpeg off the UI thread so cold start never triggers an ANR.
+        initPool.execute {
+            try {
+                val pyHost = Python.getInstance().getModule("burdamix_host")
+                val primaryMusic = Storage.primaryMusicDir(applicationContext)
+                val old = Storage.privateMusic(this)
+                val extraMusic = Storage.extraMusicDirs(applicationContext, primaryMusic)
+                val ffmpegLibs = noBackupFilesDir.resolve("youtubedl-android/packages/ffmpeg/usr/lib").path
+                val libPath = "${applicationInfo.nativeLibraryDir}:$ffmpegLibs"
+                val ffmpegBin = "${applicationInfo.nativeLibraryDir}/libffmpeg.so"
+                val extraJson = JSONArray(extraMusic.map { it.path }).toString()
+                val appVer = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }.getOrElse { "" }
+                pyHost.callAttr(
+                    "start",
+                    filesDir.path,
+                    primaryMusic.path,
+                    ffmpegBin,
+                    libPath,
+                    cacheDir.resolve("share").path,
+                    old.path,
+                    cacheDir.path,
+                    extraJson,
+                    appVer,
+                )
+                host = pyHost
+                targetFuture.complete(pyHost)
+            } catch (error: Throwable) {
+                Log.e("Burdamix", "Failed to start Python host", error)
+                targetFuture.completeExceptionally(error)
+            }
+            runCatching { FFmpeg.getInstance().init(application) }
+                .onFailure { Log.w("Burdamix", "FFmpeg async init warning: ${it.message}") }
+        }
+    }
+
+    private fun markPermissionsRefresh() {
+        pendingPermissionsRefresh.set(true)
+        if (pageLoaded && ::web.isInitialized && !isDestroyed) {
+            runOnUiThread {
+                if (::web.isInitialized && !isDestroyed) {
+                    web.evaluateJavascript("window.__burdamixPermissionsGranted && window.__burdamixPermissionsGranted()", null)
+                }
+            }
+        }
+    }
+
+    private fun deliverBridgeReady(pyHost: PyObject) {
+        bridgePool.execute {
+            val result = runCatching { pyHost.callAttr("methods").toString() }
+            result.onSuccess { json ->
+                runOnUiThread {
+                    if (::web.isInitialized && !isDestroyed) {
+                        web.evaluateJavascript("window.__burdamixBridgeReady && window.__burdamixBridgeReady(${JSONObject.quote(json)})", null)
+                    }
+                }
+            }.onFailure { err ->
+                deliverBridgeError(err.message ?: "Error al inicializar el puente de Python.")
+            }
+        }
+    }
+
+    private fun deliverBridgeError(message: String) {
+        runOnUiThread {
+            if (::web.isInitialized && !isDestroyed) {
+                web.evaluateJavascript("window.__burdamixBridgeError && window.__burdamixBridgeError(${JSONObject.quote(message)})", null)
+            }
+        }
+    }
+
+    private fun syncMusicDirsToPython() {
+        bridgePool.execute {
+            runCatching {
+                val primary = Storage.primaryMusicDir(applicationContext)
+                val extraJson = JSONArray(Storage.extraMusicDirs(applicationContext, primary).map { it.path }).toString()
+                awaitHost().callAttr("update_music_dirs", primary.path, extraJson)
+            }
+            markPermissionsRefresh()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        val nowAll = Storage.hasAllFilesAccess() || Storage.canWriteDirectly(Storage.publicMusicDir())
+        if (nowAll && !hadAllFilesAccess) {
+            hadAllFilesAccess = true
+            syncMusicDirsToPython()
+        } else if (!hadReadAudioPermission && Storage.hasReadAudioPermission(applicationContext)) {
+            hadReadAudioPermission = true
+            markPermissionsRefresh()
+        }
         if (waitingStorage) {
             waitingStorage = false
             if (Storage.canWrite(Storage.sharedMusic())) {
@@ -276,6 +341,7 @@ class WebActivity : Activity() {
                             }
                         }
                     }
+                    syncMusicDirsToPython()
                 }
             }
         }
@@ -368,16 +434,20 @@ class WebActivity : Activity() {
         if (requestCode == REQUEST_STORAGE && waitingStorage) {
             waitingStorage = false
             if (Storage.canWrite(Storage.sharedMusic())) {
-                bridgePool.execute { runCatching { Storage.migrateLegacyToPublic(applicationContext) } }
+                bridgePool.execute {
+                    runCatching { Storage.migrateLegacyToPublic(applicationContext) }
+                    syncMusicDirsToPython()
+                }
+            } else if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                syncMusicDirsToPython()
             }
         }
         if (requestCode == REQUEST_BLUETOOTH && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             notifyAudioOutput()
         }
         if (requestCode == REQUEST_PERMISSIONS && grantResults.any { it == PackageManager.PERMISSION_GRANTED }) {
-            if (::web.isInitialized && !isDestroyed) {
-                web.evaluateJavascript("window.__burdamixPermissionsGranted && window.__burdamixPermissionsGranted()", null)
-            }
+            hadReadAudioPermission = Storage.hasReadAudioPermission(applicationContext)
+            markPermissionsRefresh()
         }
     }
 
@@ -420,14 +490,39 @@ class WebActivity : Activity() {
         if (requestCode == REQUEST_FOLDER && resultCode == RESULT_OK) {
             val uri = data?.data
             if (uri != null && ::web.isInitialized && !isDestroyed) {
+                runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
-                if (docId.startsWith("primary:")) {
-                    val rel = docId.removePrefix("primary:").trim('/')
-                    val base = Environment.getExternalStorageDirectory().path
-                    val folderPath = if (rel.isEmpty()) base else "$base/$rel"
+                val folderPath = when {
+                    docId.startsWith("primary:") -> {
+                        val rel = docId.removePrefix("primary:").trim('/')
+                        val base = Environment.getExternalStorageDirectory().path
+                        if (rel.isEmpty()) base else "$base/$rel"
+                    }
+                    docId.contains(':') -> {
+                        val idx = docId.indexOf(':')
+                        val vol = docId.substring(0, idx)
+                        val rel = docId.substring(idx + 1).trim('/')
+                        val mount = File("/storage/$vol")
+                        if (vol.isNotEmpty() && mount.isDirectory) {
+                            if (rel.isEmpty()) mount.path else "${mount.path}/$rel"
+                        } else null
+                    }
+                    else -> null
+                }
+                if (folderPath != null) {
+                    if (!Storage.hasReadAudioPermission(applicationContext)) {
+                        requestRuntimePermissionsIfNeeded()
+                    }
                     runOnUiThread {
                         if (!isDestroyed) {
                             web.evaluateJavascript("window.__burdamixFolderPicked && window.__burdamixFolderPicked(${JSONObject.quote(folderPath)})", null)
+                        }
+                    }
+                } else {
+                    val msg = "Android no dejó leer esa carpeta. Elige una subcarpeta dentro de Música (por ejemplo Música/Burdamix)."
+                    runOnUiThread {
+                        if (!isDestroyed) {
+                            web.evaluateJavascript("window.__burdamixFolderPickError && window.__burdamixFolderPickError(${JSONObject.quote(msg)})", null)
                         }
                     }
                 }
@@ -438,7 +533,7 @@ class WebActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    private fun awaitHost(): PyObject = host ?: hostReady.get(45, TimeUnit.SECONDS)
+    private fun awaitHost(): PyObject = host ?: hostReady.get(90, TimeUnit.SECONDS)
 
     private companion object {
         const val REQUEST_FILE = 41
@@ -453,6 +548,32 @@ class WebActivity : Activity() {
     private inner class Bridge {
         @JavascriptInterface
         fun methods(): String = awaitHost().callAttr("methods").toString()
+
+        @JavascriptInterface
+        fun initBridge() {
+            val readyHost = host
+            if (readyHost != null) {
+                deliverBridgeReady(readyHost)
+                return
+            }
+            var future = hostReady
+            if (future.isCompletedExceptionally) {
+                future = CompletableFuture<PyObject>()
+                hostReady = future
+                startPythonHost(future)
+            }
+            future.whenComplete { pyHost, err ->
+                if (pyHost != null && err == null) {
+                    deliverBridgeReady(pyHost)
+                } else {
+                    val cause = (err as? CompletionException)?.cause ?: err
+                    deliverBridgeError(cause?.message ?: "Error interno al arrancar Python.")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun consumePermissionsRefresh(): Boolean = pendingPermissionsRefresh.getAndSet(false)
 
         @JavascriptInterface
         fun media(json: String) = PlaybackService.update(applicationContext, json)
@@ -488,8 +609,17 @@ class WebActivity : Activity() {
         @JavascriptInterface
         fun pickExternalFolder() = runOnUiThread {
             runCatching {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        putExtra(
+                            DocumentsContract.EXTRA_INITIAL_URI,
+                            DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Music"),
+                        )
+                    }
+                }
                 @Suppress("DEPRECATION")
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_FOLDER)
+                startActivityForResult(intent, REQUEST_FOLDER)
             }
         }
 
