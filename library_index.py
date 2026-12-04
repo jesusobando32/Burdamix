@@ -107,15 +107,8 @@ class LibraryIndex:
                 self._conn.close()
                 self._conn = None
 
-    def load_known(self, root: str) -> dict[str, tuple[tuple[int, int], dict]]:
-        """Load cached tracks for `root` as {path: ((mtime_ns, size), track_dict)}."""
-        norm_root = os.path.normcase(os.path.abspath(root))
-        with self._lock:
-            conn = self._ensure_conn()
-            rows = conn.execute(
-                "SELECT * FROM tracks WHERE root = ?",
-                (norm_root,),
-            ).fetchall()
+    @staticmethod
+    def _rows_to_known(rows) -> dict[str, tuple[tuple[int, int], dict]]:
         known = {}
         for row in rows:
             track = {
@@ -135,6 +128,24 @@ class LibraryIndex:
             }
             known[row["path"]] = ((row["mtime_ns"], row["size"]), track)
         return known
+
+    def load_known(self, root: str) -> dict[str, tuple[tuple[int, int], dict]]:
+        """Load cached tracks for `root` as {path: ((mtime_ns, size), track_dict)}."""
+        norm_root = os.path.normcase(os.path.abspath(root))
+        with self._lock:
+            conn = self._ensure_conn()
+            rows = conn.execute(
+                "SELECT * FROM tracks WHERE root = ?",
+                (norm_root,),
+            ).fetchall()
+        return self._rows_to_known(rows)
+
+    def load_known_all(self) -> dict[str, tuple[tuple[int, int], dict]]:
+        """Load cached tracks across all roots so primary folder promotion preserves cached metadata."""
+        with self._lock:
+            conn = self._ensure_conn()
+            rows = conn.execute("SELECT * FROM tracks").fetchall()
+        return self._rows_to_known(rows)
 
     def sync(self, root: str, entries: list[tuple[tuple[int, int], dict]], deleted_paths: set[str] | None = None):
         """Persist current snapshot for `root`: upsert changed/new entries and prune removed ones."""

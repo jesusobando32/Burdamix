@@ -36,6 +36,8 @@ function fallbackCoverSvg(label = "♪", hue = 128) {
 }
 
 let api = null;
+let apiReadyResolve;
+const apiReady = new Promise(resolve => { apiReadyResolve = resolve; });
 const S = { view: "home", state: {}, cur: null, running: false, poll: null, rows: {}, favCount: 200, stack: [], wifiWait: false, queuePaused: false };
 const BLANK = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
 let previewAudio = null, previewBtnActive = null;
@@ -64,6 +66,7 @@ function togglePreview(url, btn) {
 
 async function call(name, ...args) {
   if (needsNet(name) && navigator.onLine === false) return { error: OFFLINE_TEXT };      // net.js: only these need internet
+  if (!api) await apiReady;
   try { return await api[name](...args); }
   catch (e) { return { error: "Algo salió mal dentro del programa." + (e && e.name ? ` (${e.name}: ${String(e.message || "").slice(0, 160)})` : "") }; }
 }
@@ -789,11 +792,17 @@ async function refreshConnectCard() {
 window.__burdamixFolderPicked = async path => {
   if (!path) return;
   const r = await call("extra_folder_add", path);
-  if (!r || !r.ok) return toast((r && r.error) || "No pude agregar esa carpeta.", true);
+  if (!r || !r.ok) {
+    if (r && r.needs_storage_permission && onAndroid() && window.BurdamixAndroid && typeof window.BurdamixAndroid.requestStorageAccess === "function") {
+      return toast(r.error || "Android bloqueó el acceso a esa carpeta.", true, { label: "Dar permiso", run: () => window.BurdamixAndroid.requestStorageAccess() });
+    }
+    return toast((r && r.error) || "No pude agregar esa carpeta.", true);
+  }
   toast(r.already ? "Esa carpeta ya estaba agregada." : "Carpeta añadida. Escaneando biblioteca…");
   refreshExtraFolders();
   if (typeof Player !== "undefined") Player.refresh();
 };
+window.__burdamixFolderPickError = msg => toast(msg || "No pude usar esa carpeta. Elige una subcarpeta dentro de Música.", true);
 
 function applyRuntimeSettings(s) {
   if (!s || typeof P === "undefined") return;
@@ -1586,15 +1595,16 @@ function init() {
     wasNarrow = narrow; moveNavInd(); moveSegInd();
   });
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { moveNavInd(); moveSegInd(); });
+  if (S.view === "settings") loadSettings();
+  else if (S.view === "stats") loadStats();
+  else if (S.view === "tags") { refreshRenameExample(); openPicker(); }
   call("get_settings").then(s => { if (s && !s.error) applyRuntimeSettings(s); }).catch(() => {});
   checkAppUpdates(false).catch(() => {});
-  refreshState().then(st => {
-    if (st && st.configured === false) { show("tutorial"); toast("Primero conecta el programa con Spotify."); }
-  });
+  refreshState().catch(() => {});
 }
 
 (function boot() {
-  const start = realApi => { if (api) return; api = realApi; init(); };
+  const start = realApi => { if (api) return; api = realApi; apiReadyResolve(realApi); init(); };
   if (location.search.includes("demo")) return start(demoApi());
   if (window.pywebview && window.pywebview.api) return start(window.pywebview.api);
   window.addEventListener("pywebviewready", () => start(window.pywebview.api));

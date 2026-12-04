@@ -5,6 +5,7 @@ The window is a file:// or appassets page, so the browser treats every audio it 
 and silences it as soon as the equalizer touches it. The server therefore answers with `Access-Control-Allow-Origin: *`.
 A random token in every address and a list of only the scanned files keep the rest of the disk out."""
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import mimetypes
@@ -54,6 +55,67 @@ def _place(root, path):
     return {"kind": "other", "group": parts[0] if len(parts) > 1 and first not in ("albums", "playlists") else ""}
 
 
+def _is_under(root, path):
+    try:
+        root_n = os.path.normcase(os.path.abspath(root))
+        path_n = os.path.normcase(os.path.abspath(path))
+        return path_n == root_n or os.path.commonpath([root_n, path_n]) == root_n
+    except ValueError:
+        return False
+
+
+def _source_meta(path, folder, extra_folders):
+    for ef in (extra_folders or ()):
+        if ef and _is_under(ef, path) and not _is_under(folder, ef):
+            return True, os.path.basename(os.path.normpath(ef)) or "Burdamix"
+    return False, "Burdamix"
+
+
+def _walk_audio(scan_root):
+    """Collect supported audio files under `scan_root` via os.scandir. Returns `(entries, unreadable)`."""
+    entries = []
+    perm_error = False
+    stack = [scan_root]
+    while stack:
+        cur_dir = stack.pop()
+        try:
+            it = os.scandir(long_path(cur_dir))
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError:
+            continue
+        except PermissionError:
+            if cur_dir == scan_root:
+                return [], True
+            perm_error = True
+            continue
+        except OSError:
+            if cur_dir == scan_root:
+                return [], True
+            continue
+        with it:
+            for entry in it:
+                full = os.path.join(cur_dir, entry.name)
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(full)
+                        continue
+                except OSError:
+                    continue
+                if not tagwriter.is_supported(entry.name):
+                    continue
+                try:
+                    stat = entry.stat(follow_symlinks=False)
+                except OSError:
+                    try:
+                        stat = os.stat(long_path(full))
+                    except OSError:
+                        continue
+                mtime_ns = getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000))
+                entries.append((full, mtime_ns, stat.st_size, stat.st_mtime))
+    return entries, (perm_error and not entries)
+
+
 class Library:
     def __init__(self, index_path=None):
         self._paths = {}
@@ -70,16 +132,24 @@ class Library:
     def _id(path):
         return hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
-    def quick_listing(self, folder):
+    def quick_listing(self, folder, extra_folders=()):
         """Return persisted tracks from SQLite immediately before a full filesystem walk completes."""
         if not self._index:
             return self.listing()
         known = self._index.load_known(folder)
+        if not known and hasattr(self._index, "load_known_all"):
+            all_known = self._index.load_known_all()
+            valid_roots = [r for r in [folder, *(extra_folders or ())] if r]
+            known = {p: v for p, v in all_known.items() if any(_is_under(r, p) for r in valid_roots)}
         if not known:
             return []
         found = []
-        for path, (_, track) in known.items():
-            found.append(dict(track))
+        for _, (_, track) in known.items():
+            t_copy = dict(track)
+            is_ext, source_name = _source_meta(t_copy["path"], folder, extra_folders)
+            t_copy["external"] = is_ext
+            t_copy["source_folder"] = source_name
+            found.append(t_copy)
         found.sort(key=lambda t: (t["artist"].casefold(), t["title"].casefold()))
         with self._lock:
             self._last_root = folder
@@ -91,57 +161,75 @@ class Library:
                 self._listing = found
         return found
 
+    @classmethod
+    def _read_track_meta(cls, item):
+        path, scan_root, stamp, mtime, is_ext, source_name = item
+        place = _place(scan_root, path)
+        title, artist, album, duration, cover, complete, number, disc = *_from_file_name(path), "", 0, False, False, 0, 0
+        try:
+            tags = tagwriter.read_tags(path)
+            title, artist, album = tags.title or title, tags.artist or artist, tags.album
+            duration, cover, complete = int(round(tags.duration)), tags.has_cover, tagwriter.is_complete(tags)
+            number, disc = tags.track, tags.disc
+        except (MetadataError, UnsupportedAudioFormat):
+            pass
+        track = {
+            "id": cls._id(path), "path": path, "title": title, "artist": artist, "album": album,
+            "duration": duration, "cover": cover, "complete": complete, "number": number, "disc": disc,
+            "added": mtime, "external": is_ext, "source_folder": source_name, **place,
+        }
+        return path, stamp, track
+
     def scan(self, folder, extra_folders=()):
         """Every playable file under `folder` (and `extra_folders`) as a dict for the window; remembers which paths may be served."""
         found = []
         with self._lock:
             if self._index and not self._known:
-                self._known = self._index.load_known(folder)
+                self._known = self._index.load_known_all() if hasattr(self._index, "load_known_all") else self._index.load_known(folder)
             known = self._known
             self._forgotten = set()          # what is deleted while this scan runs must not come back from it
         fresh = {}
         roots = [folder] + [f for f in (extra_folders or ()) if f and os.path.normcase(os.path.abspath(f)) != os.path.normcase(os.path.abspath(folder))]
         seen_paths = set()
+        to_read = []
 
         for scan_root in roots:
-            if not os.path.isdir(scan_root):
+            is_ext = scan_root != folder
+            source_name = "Burdamix" if not is_ext else (os.path.basename(os.path.normpath(scan_root)) or "Burdamix")
+            walked, unreadable = _walk_audio(scan_root)
+            if unreadable:
+                for k_path, (k_stamp, k_track) in known.items():
+                    if k_path in seen_paths or not _is_under(scan_root, k_path):
+                        continue
+                    seen_paths.add(k_path)
+                    place = _place(scan_root, k_path)
+                    track_copy = {**k_track, **place, "external": is_ext, "source_folder": source_name}
+                    fresh[k_path] = (k_stamp, track_copy)
+                    found.append(track_copy)
                 continue
-            for root, _, names in os.walk(scan_root):
-                for name in names:
-                    path = os.path.join(root, name)
-                    if path in seen_paths or not tagwriter.is_supported(path):
-                        continue
-                    seen_paths.add(path)
-                    try:
-                        stat = os.stat(long_path(path))
-                    except OSError:
-                        continue
-                    mtime_ns = getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000))
-                    stamp = (mtime_ns, stat.st_size)
+            for path, mtime_ns, size, mtime in walked:
+                if path in seen_paths:
+                    continue
+                seen_paths.add(path)
+                stamp = (mtime_ns, size)
+                kept = known.get(path)
+                if kept and kept[0] == stamp:
                     place = _place(scan_root, path)
-                    is_ext = scan_root != folder
-                    source_name = os.path.basename(os.path.normpath(scan_root)) or "Burdamix"
-                    kept = known.get(path)
-                    if kept and kept[0] == stamp:
-                        track_copy = {**kept[1], **place, "external": is_ext, "source_folder": "Burdamix" if not is_ext else source_name}
-                        fresh[path] = (stamp, track_copy)
-                        found.append(track_copy)
-                        continue
-                    title, artist, album, duration, cover, complete, number, disc = *_from_file_name(path), "", 0, False, False, 0, 0
-                    try:
-                        tags = tagwriter.read_tags(path)
-                        title, artist, album = tags.title or title, tags.artist or artist, tags.album
-                        duration, cover, complete = int(round(tags.duration)), tags.has_cover, tagwriter.is_complete(tags)
-                        number, disc = tags.track, tags.disc
-                    except (MetadataError, UnsupportedAudioFormat):
-                        pass
-                    track = {
-                        "id": self._id(path), "path": path, "title": title, "artist": artist, "album": album,
-                        "duration": duration, "cover": cover, "complete": complete, "number": number, "disc": disc,
-                        "added": stat.st_mtime, "external": is_ext, "source_folder": "Burdamix" if not is_ext else source_name, **place,
-                    }
-                    fresh[path] = (stamp, track)
-                    found.append(track)
+                    track_copy = {**kept[1], **place, "external": is_ext, "source_folder": source_name}
+                    fresh[path] = (stamp, track_copy)
+                    found.append(track_copy)
+                else:
+                    to_read.append((path, scan_root, stamp, mtime, is_ext, source_name))
+
+        if to_read:
+            if len(to_read) > 4:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    read_results = list(pool.map(self._read_track_meta, to_read))
+            else:
+                read_results = [self._read_track_meta(item) for item in to_read]
+            for path, stamp, track in read_results:
+                fresh[path] = (stamp, track)
+                found.append(track)
 
         found.sort(key=lambda t: (t["artist"].casefold(), t["title"].casefold()))
         with self._lock:

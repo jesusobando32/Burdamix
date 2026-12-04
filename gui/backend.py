@@ -283,12 +283,15 @@ class Api:
         artist, title = normalize(item.get("artist")), normalize(item.get("title"))
         return (artist, title) if artist and title else None
 
-    def _liked_ids(self, items):
+    def _liked_ids(self, items, by_key=None):
         """Liked songs: the files the user liked, those of the liked/ folder (unless the user took the like off), and every other
         copy of a liked song, so that a song kept as an album file and as a liked file is liked in both."""
         liked, unliked, _ = self._collections.snapshot()
-        by_key = {collections_store.key(t["path"]): t for t in items}
+        if by_key is None:
+            by_key = {collections_store.key(t["path"]): t for t in items}
         direct = {k for k, t in by_key.items() if k in liked or (t["kind"] == "liked" and k not in unliked)}
+        if not direct:
+            return set()
         identities = {self._identity(by_key[k]) for k in direct} - {None}
         return {t["id"] for k, t in by_key.items() if k in direct or self._identity(t) in identities}
 
@@ -543,7 +546,7 @@ class Api:
     def collections_get(self):
         """The ids of the liked songs and the playlists with the ids of their songs (those no longer in the library are left out)."""
         items = self._library.listing()
-        by_key = {collections_store.key(t["path"]): t["id"] for t in items}
+        by_key_track = {collections_store.key(t["path"]): t for t in items}
         raw_playlists = self._collections.snapshot()[2]
         if any(p.get("cover") for p in raw_playlists) and not self._media.port:
             self._media.start()
@@ -551,12 +554,12 @@ class Api:
             {
                 "id": p["id"],
                 "name": p["name"],
-                "ids": [by_key[k] for k in p["paths"] if k in by_key],
+                "ids": [by_key_track[k]["id"] for k in p["paths"] if k in by_key_track],
                 **({"cover_url": self._media.playlist_cover_url(p["cover"])} if p.get("cover") else {}),
             }
             for p in raw_playlists
         ]
-        liked = self._liked_ids(items)
+        liked = self._liked_ids(items, by_key=by_key_track)
         counts, now = self._stats.counts(), time.time()
         smart = [{**d, "builtin": b, "ids": smart_playlists.evaluate(d, items, liked, counts, now)}
                  for b, group in ((True, smart_playlists.BUILTIN), (False, self._smart.all())) for d in group]
@@ -738,6 +741,14 @@ class Api:
                 return {"ok": False, "cancelled": True}
         if not isinstance(path, str) or not os.path.isdir(path):
             return {"ok": False, "error": "Esa carpeta no existe o no es accesible."}
+        try:
+            os.listdir(path)
+        except OSError:
+            return {
+                "ok": False,
+                "needs_storage_permission": True,
+                "error": "Android bloqueó el acceso a esa carpeta. Activa el permiso de acceso a todos los archivos o elige una subcarpeta dentro de Música.",
+            }
         abs_p = os.path.abspath(path)
         if os.path.normcase(abs_p) == os.path.normcase(os.path.abspath(self._downloads_dir())):
             return {"ok": False, "error": "Esa ya es tu carpeta principal de descargas."}
@@ -766,7 +777,7 @@ class Api:
         """Instant persisted track listing from SQLite before running a full incremental scan."""
         if not self._media.port:
             self._media.start()
-        tracks = [self._serialize_track(t) for t in self._library.quick_listing(self._downloads_dir())]
+        tracks = [self._serialize_track(t) for t in self._library.quick_listing(self._downloads_dir(), extra_folders=self._extra_music_dirs())]
         return {"tracks": tracks}
 
     def library_list(self):

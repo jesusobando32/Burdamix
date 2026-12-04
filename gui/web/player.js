@@ -25,17 +25,19 @@ const EQ_PRESETS = [
 ];
 const FLAT = EQ_PRESETS[0].bands;
 const MAX_CUSTOM = 8, MIN_CUSTOM = 3, MAX_SAVED_QUEUE = 2000;
+const QUEUE_PAGE = 100, NATIVE_QUEUE_BEFORE = 10, NATIVE_QUEUE_AHEAD = 100;
 const QUICK_FADE = .35;     // seconds: when the user skips by hand
 const TICK = 250;
 const TICK_BG = 1200;
 const MAX_RECENT = 30;
 const LIB_FRESH_MS = 15000;
+const libFreshMs = () => (typeof document !== "undefined" && document.documentElement.classList.contains("android") ? 120000 : LIB_FRESH_MS);
 const SAVE_INTERVAL_MS = 15000;
 const COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
 
 const MAX_SEEN = 5000;
 const P = {
-  tracks: [], tracksVer: 0, colVer: 0, visCache: null, libLoadedAt: 0, libDirty: false,
+  tracks: [], tracksVer: 0, colVer: 0, visCache: null, baseSortCache: null, libLoadedAt: 0, libDirty: false, libPromise: null, libRescanQueued: false,
   byId: new Map(), queue: [], original: null, pos: -1,
   shuffle: false, repeat: "off", volume: .8, muted: false, xf: 0,
   eq: { on: true, bands: [...FLAT], preset: "flat" },
@@ -43,7 +45,7 @@ const P = {
   seen: new Map(), q: "", sort: "artist", pulseOn: true, discId: "", swapToken: 0, armAngle: null, armLifted: true, armBusy: false, ready: false, dragging: false, errors: 0,
   ctx: null, decks: [], active: 0, pre: null, normGain: null, filters: [], analyser: null, master: null,
   fading: null, timer: 0, tickMs: 0, saveTimer: 0, lastSaved: 0, lastSnapJson: "", accent: "", bars: 0, wired: false,
-  libVirtual: null, qVirtual: null, preloadedUrl: "", history: [], prevTrackId: "",
+  libVirtual: null, qVirtual: null, qLimit: QUEUE_PAGE, qScrollHandler: null, nativeQueueMap: [], preloadedUrl: "", history: [], prevTrackId: "",
   _lastCur: "", _lastDur: "", _lastPct: "",
   normalize: false, haptics: true, normCache: new Map(),
   eqAutoDevice: true, eqByDevice: {}, outputDevice: { id: "default", label: "Salida predeterminada", kind: "speaker" }, sinkId: "",
@@ -190,10 +192,53 @@ function endFade() {
   P.fading = null;
 }
 
+function nativeWindowSlice(centerPos = P.pos) {
+  if (!P.queue.length || centerPos < 0) {
+    P.nativeQueueMap = [];
+    return { ids: [], localPos: -1 };
+  }
+  const map = [];
+  if (P.queue.length <= NATIVE_QUEUE_BEFORE + NATIVE_QUEUE_AHEAD) {
+    for (let i = 0; i < P.queue.length; i++) map.push(i);
+  } else {
+    const winStart = Math.max(0, centerPos - NATIVE_QUEUE_BEFORE);
+    const winEnd = Math.min(P.queue.length, centerPos + NATIVE_QUEUE_AHEAD);
+    for (let i = winStart; i < winEnd; i++) map.push(i);
+    if (P.repeat === "all" && winEnd === P.queue.length && winStart > 0) {
+      const wrapCap = Math.min(10, winStart);
+      for (let i = 0; i < wrapCap; i++) map.push(i);
+    }
+  }
+  P.nativeQueueMap = map;
+  return { ids: map.map(i => P.queue[i]), localPos: map.indexOf(centerPos) };
+}
+
+function loadNativeWindow(autoPlay = true, startPosMs = 0) {
+  const { ids, localPos } = nativeWindowSlice(P.pos);
+  window.NativePlayer.loadQueue(ids, localPos, autoPlay, startPosMs, P.shuffle, P.repeat);
+}
+
+function syncNativeWindow() {
+  const { ids, localPos } = nativeWindowSlice(P.pos);
+  window.NativePlayer.updateOrder(ids, localPos);
+}
+
+function maybeReplenishNativeWindow() {
+  if (!usingNative() || P.queue.length <= NATIVE_QUEUE_BEFORE + NATIVE_QUEUE_AHEAD || !P.nativeQueueMap.length) return;
+  const localIdx = P.nativeQueueMap.indexOf(P.pos);
+  if (localIdx < 0) { syncNativeWindow(); return; }
+  const tailIdx = P.nativeQueueMap[P.nativeQueueMap.length - 1];
+  if (localIdx >= Math.floor(P.nativeQueueMap.length * 0.8) && (tailIdx < P.queue.length - 1 || P.repeat === "all")) {
+    syncNativeWindow();
+  } else if (localIdx <= 2 && P.nativeQueueMap[0] > 0) {
+    syncNativeWindow();
+  }
+}
+
 /* ---------- playing ---------- */
 function cueTrack(track, atTime = 0) {
   if (usingNative()) {
-    window.NativePlayer.loadQueue(P.queue, P.pos, false, Math.max(0, Math.round((atTime || 0) * 1000)), P.shuffle, P.repeat);
+    loadNativeWindow(false, Math.max(0, Math.round((atTime || 0) * 1000)));
     window.NativePlayer.setVolume(P.volume, P.muted, P.fade ?? 1);
     window.NativePlayer.setCrossfade(P.xf);
     window.NativePlayer.setEqualizer(P.eq.on, P.eq.bands);
@@ -209,8 +254,11 @@ function cueTrack(track, atTime = 0) {
 
 async function startTrack(track, seconds = 0) {
   if (usingNative()) {
-    window.NativePlayer.jump(P.pos, Math.max(0, Math.round(seconds || 0)));
+    const localIdx = P.nativeQueueMap.indexOf(P.pos);
+    if (localIdx >= 0) window.NativePlayer.jump(localIdx, Math.max(0, Math.round(seconds || 0)));
+    else loadNativeWindow(true, 0);
     trackChanged();
+    maybeReplenishNativeWindow();
     return;
   }
   buildAudio();
@@ -302,7 +350,14 @@ function goTo(position, seconds = QUICK_FADE) {
   const track = trackOf(P.queue[position]);
   if (!track) return;
   P.pos = position;
-  if (usingNative()) { window.NativePlayer.jump(position, Math.round(seconds || 0)); trackChanged(); return; }
+  if (usingNative()) {
+    const localIdx = P.nativeQueueMap.indexOf(position);
+    if (localIdx >= 0) window.NativePlayer.jump(localIdx, Math.round(seconds || 0));
+    else loadNativeWindow(true, 0);
+    trackChanged();
+    maybeReplenishNativeWindow();
+    return;
+  }
   startTrack(track, reduced() ? 0 : seconds);
 }
 
@@ -368,6 +423,7 @@ function shuffled(list) {
 function playList(ids, startId) {
   const start = startId || ids[0];
   if (!ids.length) return;
+  P.qLimit = QUEUE_PAGE;
   P.original = [...ids];
   if (P.shuffle) { P.queue = [start, ...shuffled(ids.filter(id => id !== start))]; P.pos = 0; }
   else { P.queue = [...ids]; P.pos = Math.max(0, ids.indexOf(start)); }
@@ -377,7 +433,7 @@ function playList(ids, startId) {
     P.nativeState.playing = true;
     P.nativeState.positionMs = 0;
     P.nativeState.updatedAt = Date.now();
-    window.NativePlayer.loadQueue(P.queue, P.pos, true, 0, P.shuffle, P.repeat);
+    loadNativeWindow(true, 0);
     window.NativePlayer.setVolume(P.volume, P.muted, P.fade ?? 1);
     window.NativePlayer.setCrossfade(P.xf);
     window.NativePlayer.setEqualizer(P.eq.on, P.eq.bands);
@@ -390,6 +446,7 @@ function playList(ids, startId) {
 
 function setShuffle(on) {
   P.shuffle = on;
+  P.qLimit = QUEUE_PAGE;
   const id = P.queue[P.pos];
   if (on && P.queue.length) {
     P.original = P.original || [...P.queue];
@@ -400,7 +457,7 @@ function setShuffle(on) {
   }
   if (usingNative()) {
     window.NativePlayer.setShuffle(P.shuffle);
-    window.NativePlayer.updateOrder(P.queue, P.pos);
+    syncNativeWindow();
   }
   render(); renderQueue(); saveSoon();
   if (window.__nativeMedia) window.__nativeMedia();      // the phone's notification shows the shuffle state
@@ -417,7 +474,7 @@ function enqueue(id, asNext, source) {
   if (!P.queue.length) return playList([id], id);
   P.original = null;
   P.queue.splice(asNext ? P.pos + 1 : P.queue.length, 0, id);
-  if (usingNative()) window.NativePlayer.updateOrder(P.queue, P.pos);
+  if (usingNative()) syncNativeWindow();
   flyToQueue(source);
   toast(asNext ? "Sonará a continuación." : "Añadida a la cola.");
   renderQueue(); saveSoon();
@@ -451,12 +508,14 @@ function removeFromQueue(index) {
   if (index < P.pos) P.pos--;
   if (!P.queue.length) {
     P.pos = -1;
+    P.qLimit = QUEUE_PAGE;
+    P.nativeQueueMap = [];
     if (usingNative()) window.NativePlayer.loadQueue([], -1, false, 0, P.shuffle, P.repeat);
     else if (P.decks.length) { P.askedAt = Date.now(); deck().el.pause(); deck().el.removeAttribute("src"); deck().el.load(); }
   } else if (wasCurrent) {
     if (P.pos >= P.queue.length) P.pos = P.queue.length - 1;   // it was the last one: the new last one is cued, not played
     else if (wasPlaying) {
-      if (usingNative()) window.NativePlayer.loadQueue(P.queue, P.pos, true, 0, P.shuffle, P.repeat);
+      if (usingNative()) loadNativeWindow(true, 0);
       else startTrack(current(), QUICK_FADE);
       return renderQueue(), saveSoon();
     }
@@ -465,7 +524,7 @@ function removeFromQueue(index) {
       cueTrack(current());
     }
   } else if (usingNative()) {
-    window.NativePlayer.updateOrder(P.queue, P.pos);
+    syncNativeWindow();
   }
   trackChanged(); renderQueue(); saveSoon();
 }
@@ -477,7 +536,7 @@ function moveInQueue(from, to) {
   const [moved] = P.queue.splice(from, 1);
   P.queue.splice(to, 0, moved);
   P.pos = P.queue.indexOf(id);
-  if (usingNative()) window.NativePlayer.updateOrder(P.queue, P.pos);
+  if (usingNative()) syncNativeWindow();
   if (window.haptic) window.haptic("confirm");
   renderQueue(); saveSoon();
 }
@@ -485,8 +544,9 @@ function moveInQueue(from, to) {
 function clearQueue() {
   const id = P.queue[P.pos];
   P.original = null;
+  P.qLimit = QUEUE_PAGE;
   P.queue = id ? [id] : []; P.pos = id ? 0 : -1;
-  if (usingNative()) window.NativePlayer.updateOrder(P.queue, P.pos);
+  if (usingNative()) syncNativeWindow();
   renderQueue(); saveSoon();
 }
 
@@ -513,7 +573,11 @@ function trackChanged() {
     P.history = [P.prevTrackId, ...P.history.filter(id => id !== P.prevTrackId)].slice(0, 40);
   }
   P.prevTrackId = nextId;
-  if (track) noteRecent(track);
+  if (track) {
+    P.seen.set(track.id, track);
+    if (P.seen.size > MAX_SEEN) P.seen.delete(P.seen.keys().next().value);
+    noteRecent(track);
+  }
   if (!track) extractAccent({});
   paintCover(track);
   render();
@@ -913,6 +977,10 @@ function togglePanel(which) {
     const open = name === which && el.classList.contains("hidden");
     el.classList.toggle("hidden", !open);
     btn.setAttribute("aria-expanded", open);
+    if (name === "queue" && !open && P.qScrollHandler) {
+      el.removeEventListener("scroll", P.qScrollHandler);
+      P.qScrollHandler = null;
+    }
   });
   if (which === "queue") renderQueue();
   if (which === "devices") renderDevicesPanel();
@@ -931,8 +999,31 @@ function qRowHTML(id, i, opts = {}) {
       ${readonly || isNow ? "" : `<button class="icon-btn q-rm" type="button" data-rm="${i}" aria-label="Quitar de la cola" title="Quitar de la cola"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`}</div>`;
 }
 
+function queueTotalUpcoming() {
+  if (!P.queue.length || P.pos < 0) return 0;
+  return Math.max(0, P.queue.length - 1 - P.pos) + (P.repeat === "all" && P.pos > 0 ? P.pos : 0);
+}
+
+function sliceUpcoming(limit) {
+  const out = [];
+  if (!P.queue.length || P.pos < 0) return out;
+  for (let i = P.pos + 1; i < P.queue.length && out.length < limit; i++) {
+    out.push({ id: P.queue[i], index: i });
+  }
+  if (P.repeat === "all") {
+    for (let i = 0; i < P.pos && out.length < limit; i++) {
+      out.push({ id: P.queue[i], index: i });
+    }
+  }
+  return out;
+}
+
 function renderQueue() {
   const panel = $("#pl-queue-panel");
+  if (P.qScrollHandler) {
+    panel.removeEventListener("scroll", P.qScrollHandler);
+    P.qScrollHandler = null;
+  }
   if (panel.classList.contains("hidden")) return;
   const list = $("#q-list");
   if (P.qVirtual) { P.qVirtual.destroy(); P.qVirtual = null; }
@@ -942,13 +1033,10 @@ function renderQueue() {
     return;
   }
 
-  // Spotify-style queue: "Sonando ahora" on top, followed only by real upcoming tracks ("A continuación"),
-  // never displaying earlier album/list items above as if they had played. Real session plays live in "Escuchadas".
-  const upcoming = [];
-  for (let i = P.pos + 1; i < P.queue.length; i++) upcoming.push({ id: P.queue[i], index: i });
-  if (P.repeat === "all") {
-    for (let i = 0; i < P.pos; i++) upcoming.push({ id: P.queue[i], index: i });
-  }
+  // Progressive 100-item queue window: show at most P.qLimit upfront and append +100 when scrolled >= 80%.
+  const total = queueTotalUpcoming();
+  P.qLimit = Math.max(QUEUE_PAGE, Math.min(total || QUEUE_PAGE, P.qLimit || QUEUE_PAGE));
+  const shown = sliceUpcoming(P.qLimit);
 
   const nowHtml = `<div class="q-sec-head">Sonando ahora</div>${qRowHTML(P.queue[P.pos], P.pos, { now: true })}`;
   const histIds = P.history.filter(id => trackOf(id) && id !== P.queue[P.pos]);
@@ -956,24 +1044,49 @@ function renderQueue() {
     ? `<details class="q-hist"><summary>Escuchadas en esta sesión (${histIds.length})</summary><div class="q-hist-items">${histIds.map(id => qRowHTML(id, -1, { readonly: true })).join("")}</div></details>`
     : "";
 
-  if (upcoming.length > 80 && typeof window.mountVirtualList === "function") {
+  const statusText = (n, tot) => n < tot ? `Mostrando ${n} de ${tot} · desliza para ver más` : "";
+
+  if ((shown.length > 40 || total > QUEUE_PAGE) && typeof window.mountVirtualList === "function") {
     list.classList.add("virtual");
-    list.innerHTML = `${nowHtml}<div class="q-sec-head">A continuación (${upcoming.length})</div><div id="q-up-box"></div>${histHtml}`;
+    const moreText = statusText(shown.length, total);
+    list.innerHTML = `${nowHtml}<div class="q-sec-head" id="q-next-head">A continuación (${total})</div><div id="q-up-box"></div><div id="q-more-status" class="q-more"${moreText ? "" : " hidden"}>${esc(moreText)}</div>${histHtml}`;
     P.qVirtual = window.mountVirtualList({
       scroller: panel,
       container: $("#q-up-box"),
-      items: upcoming,
+      items: shown,
       rowHeight: 54,
-      overscan: 12,
-      threshold: 80,
+      overscan: window.innerWidth <= 760 ? 6 : 12,
+      threshold: 40,
       renderRow: item => qRowHTML(item.id, item.index),
     });
+    if (total > shown.length) {
+      P.qScrollHandler = () => {
+        if (P.qLimit >= total) return;
+        const ratio = (panel.scrollTop + panel.clientHeight) / Math.max(1, panel.scrollHeight);
+        if (ratio >= 0.8) {
+          P.qLimit = Math.min(total, P.qLimit + QUEUE_PAGE);
+          const nextSlice = sliceUpcoming(P.qLimit);
+          if (P.qVirtual) P.qVirtual.update(nextSlice);
+          const st = $("#q-more-status");
+          if (st) {
+            const msg = statusText(nextSlice.length, total);
+            st.textContent = msg;
+            st.hidden = !msg;
+          }
+          if (P.qLimit >= total && P.qScrollHandler) {
+            panel.removeEventListener("scroll", P.qScrollHandler);
+            P.qScrollHandler = null;
+          }
+        }
+      };
+      panel.addEventListener("scroll", P.qScrollHandler, { passive: true });
+    }
     return;
   }
 
   list.classList.remove("virtual");
-  const nextHtml = upcoming.length
-    ? `<div class="q-sec-head">A continuación</div>${upcoming.map(it => qRowHTML(it.id, it.index)).join("")}`
+  const nextHtml = shown.length
+    ? `<div class="q-sec-head">A continuación</div>${shown.map(it => qRowHTML(it.id, it.index)).join("")}`
     : `<p class="muted small q-empty">No hay más canciones después de esta.</p>`;
   list.innerHTML = `${nowHtml}${nextHtml}${histHtml}`;
 }
@@ -1357,22 +1470,40 @@ const durationText = secs => {
 /* The songs the list shows: those of the tab (or of the open album or playlist, crate.js), filtered by the search. An album or a
    playlist keeps its own order; the other lists follow the sort chosen. */
 function visibleTracks() {
-  const q = P.q.trim().toLocaleLowerCase();
+  const q = P.q.trim().toLowerCase();
   const folder = L.open ? "" : (L.folder || "");
-  const key = `${P.tracksVer}|${L.tab}|${L.open || ""}|${folder}|${P.sort}|${q}|${P.colVer}`;
+  const key = `${P.tracksVer}|${L.tab}|${L.open || ""}|${folder}|${P.sort}|${P.colVer}|${q}`;
   if (P.visCache && P.visCache.key === key && P.visCache.tracks === P.tracks && P.visCache.len === P.tracks.length) {
     return P.visCache.list;
   }
-  const base = baseTracks();
-  const scoped = folder ? base.filter(t => (t.source_folder || "Burdamix") === folder) : base;
-  const list = q ? scoped.filter(t => (t._search || (t._search = `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase())).includes(q)) : [...scoped];
-  if (!L.open) {
-    const by = {
-      artist: (a, b) => (!a.artist - !b.artist) || COLLATOR.compare(a.artist || "", b.artist || "") || COLLATOR.compare(a.title || "", b.title || ""),   // songs without artist go last
-      title: (a, b) => COLLATOR.compare(a.title || "", b.title || ""),
-      recent: (a, b) => b.added - a.added,
-    }[P.sort];
-    list.sort(by);
+  const sortKey = `${P.tracksVer}|${L.tab}|${L.open || ""}|${folder}|${P.sort}|${P.colVer}`;
+  let sorted;
+  if (P.baseSortCache && P.baseSortCache.key === sortKey && P.baseSortCache.tracks === P.tracks && P.baseSortCache.len === P.tracks.length) {
+    sorted = P.baseSortCache.list;
+  } else {
+    const base = baseTracks();
+    const scoped = folder ? base.filter(t => (t.source_folder || "Burdamix") === folder) : base;
+    sorted = [...scoped];
+    if (!L.open) {
+      const by = {
+        artist: (a, b) => (!a.artist - !b.artist) || COLLATOR.compare(a.artist || "", b.artist || "") || COLLATOR.compare(a.title || "", b.title || ""),   // songs without artist go last
+        title: (a, b) => COLLATOR.compare(a.title || "", b.title || ""),
+        recent: (a, b) => b.added - a.added,
+      }[P.sort];
+      sorted.sort(by);
+    }
+    P.baseSortCache = { key: sortKey, tracks: P.tracks, len: P.tracks.length, list: sorted };
+  }
+  let list;
+  if (!q) {
+    list = sorted;
+  } else {
+    list = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const t = sorted[i];
+      const hay = t._search || (t._search = `${t.title} ${t.artist} ${t.album}`.toLowerCase());
+      if (hay.includes(q)) list.push(t);
+    }
   }
   P.visCache = { key, tracks: P.tracks, len: P.tracks.length, list };
   return list;
@@ -1423,7 +1554,7 @@ function renderSongList() {
       container: box,
       items: list,
       rowHeight: window.innerWidth <= 760 ? 64 : 62,
-      overscan: 12,
+      overscan: window.innerWidth <= 760 ? 6 : 12,
       threshold: 80,
       renderRow: (t, i) => libRowHTML(t, i, playing, virtualized),
     });
@@ -1470,19 +1601,19 @@ function applyLibraryTracks(tracks) {
   P.tracks = tracks || [];
   P.tracksVer++;
   P.visCache = null;
-  P.byId = new Map();
-  for (const t of P.tracks) {
-    t._search = `${t.title || ""} ${t.artist || ""} ${t.album || ""}`.toLocaleLowerCase();
-    P.byId.set(t.id, t);
-    P.seen.set(t.id, t);   // a song that plays keeps its bar even if the next scan no longer lists it
+  P.baseSortCache = null;
+  const byId = new Map();
+  const folderSet = new Set();
+  for (let i = 0; i < P.tracks.length; i++) {
+    const t = P.tracks[i];
+    t._search = `${t.title || ""} ${t.artist || ""} ${t.album || ""}`.toLowerCase();
+    byId.set(t.id, t);
+    folderSet.add(t.source_folder || "Burdamix");
   }
-  while (P.seen.size > MAX_SEEN) {
-    const oldestKey = P.seen.keys().next().value;
-    P.seen.delete(oldestKey);
-  }
+  P.byId = byId;
   const fSel = $("#lib-folder-filter");
   if (fSel) {
-    const folders = [...new Set(P.tracks.map(t => t.source_folder || "Burdamix"))].sort((a, b) => a === "Burdamix" ? -1 : b === "Burdamix" ? 1 : COLLATOR.compare(a, b));
+    const folders = [...folderSet].sort((a, b) => a === "Burdamix" ? -1 : b === "Burdamix" ? 1 : COLLATOR.compare(a, b));
     const showFilter = folders.length > 1;
     fSel.classList.toggle("hidden", !showFilter);
     if (!showFilter) L.folder = "";
@@ -1493,36 +1624,65 @@ function applyLibraryTracks(tracks) {
 }
 
 async function loadLibrary(force = true) {
-  if (!force && !P.libDirty && P.tracks.length && (Date.now() - P.libLoadedAt) < LIB_FRESH_MS) {
+  if (!force && !P.libDirty && P.tracks.length && (Date.now() - P.libLoadedAt) < libFreshMs()) {
     await loadCollections();
     return true;
   }
-  if (!P.tracks.length) {
-    try {
-      const quick = await call("library_quick");
-      if (quick && !quick.error && Array.isArray(quick.tracks) && quick.tracks.length) {
-        applyLibraryTracks(quick.tracks);
-        await loadCollections();
-        if (typeof renderLibrary === "function") renderLibrary();
-      }
-    } catch (e) { /* demo or backend without library_quick falls through to library_list */ }
+  if (P.libPromise) {
+    if (force) P.libRescanQueued = true;
+    const prevOk = await P.libPromise;
+    if (force && P.libRescanQueued && !P.libPromise) {
+      P.libRescanQueued = false;
+      return loadLibrary(true);
+    }
+    return prevOk;
   }
-  const r = await call("library_list");
-  if (r.error) return false;
-  applyLibraryTracks(r.tracks || []);
-  P.libLoadedAt = Date.now();
-  P.libDirty = false;
-  await loadCollections();
-  return true;
+  const run = (async () => {
+    try {
+      if (!P.tracks.length) {
+        try {
+          const quick = await call("library_quick");
+          if (quick && !quick.error && Array.isArray(quick.tracks) && quick.tracks.length) {
+            applyLibraryTracks(quick.tracks);
+            await loadCollections();
+            P.ready = true;
+            if (typeof S !== "undefined") {
+              if (S.view === "library" && typeof renderLibrary === "function") renderLibrary();
+              else if (S.view === "start" && typeof window.renderStart === "function") window.renderStart();
+            }
+          }
+        } catch (e) { /* demo or backend without library_quick falls through to library_list */ }
+      }
+      const r = await call("library_list");
+      if (!r || r.error) return false;
+      applyLibraryTracks(r.tracks || []);
+      P.libLoadedAt = Date.now();
+      P.libDirty = false;
+      await loadCollections();
+      if (typeof S !== "undefined") {
+        if (S.view === "start" && typeof window.renderStart === "function") window.renderStart();
+        else if (S.view === "library" && typeof renderLibrary === "function") renderLibrary();
+      }
+      return true;
+    } finally {
+      P.libPromise = null;
+    }
+  })();
+  P.libPromise = run;
+  const ok = await run;
+  if (P.libRescanQueued) {
+    P.libRescanQueued = false;
+    return loadLibrary(true);
+  }
+  return ok;
 }
 
 async function openLibrary() {
-  const skipRescan = P.tracks.length > 0 && !P.libDirty && (Date.now() - P.libLoadedAt) < LIB_FRESH_MS;
-  if (skipRescan) {
-    renderLibrary();
-    return;
-  }
-  if (await loadLibrary(true)) renderLibrary();
+  const hadTracks = P.tracks.length > 0;
+  const skipRescan = hadTracks && !P.libDirty && (Date.now() - P.libLoadedAt) < libFreshMs();
+  if (hadTracks) renderLibrary();
+  if (skipRescan) return;
+  if (await loadLibrary(true) && !hadTracks && typeof S !== "undefined" && S.view !== "library") renderLibrary();
 }
 
 /* ---------- the small menu of a song, the confirmation dialog, and deleting ---------- */
@@ -1783,54 +1943,68 @@ const Player = {
   async init() {
     if (P.wired) return;
     P.wired = true;
-    restore(await call("get_player"));
-    buildEq(); paintEq(); paintCrossfade(); paintVolume();
-    wireBar(); wireQueue(); wireLibrary(); wireCrate(); wireLyrics(); wireSleep(); wireStats(); wireKeys();
-    setPulse(P.pulseOn);
-    setArm(ARM.rest, 0, true);        // nothing loaded yet: the needle rests clear of the record
-    window.__onNativePlayerState = s => {
-      const prevId = P.nativeState.id;
-      const domPlaying = $("#player").classList.contains("is-playing");
-      P.nativeState = { ...P.nativeState, ...s, updatedAt: Date.now() };
-      if (typeof s.pos === "number" && s.pos >= 0 && s.pos < P.queue.length && P.queue[s.pos] === s.id) {
-        P.pos = s.pos;
-      } else if (s.id && P.queue.includes(s.id)) {
-        const foundIdx = P.queue.indexOf(s.id);
-        if (foundIdx >= 0) P.pos = foundIdx;
+    try {
+      restore(await call("get_player"));
+      buildEq(); paintEq(); paintCrossfade(); paintVolume();
+      wireBar(); wireQueue(); wireLibrary(); wireCrate(); wireLyrics(); wireSleep(); wireStats(); wireKeys();
+      setPulse(P.pulseOn);
+      setArm(ARM.rest, 0, true);        // nothing loaded yet: the needle rests clear of the record
+      window.__onNativePlayerState = s => {
+        const prevId = P.nativeState.id;
+        const domPlaying = $("#player").classList.contains("is-playing");
+        P.nativeState = { ...P.nativeState, ...s, updatedAt: Date.now() };
+        const mappedPos = (Array.isArray(P.nativeQueueMap) && typeof s.pos === "number" && s.pos >= 0 && s.pos < P.nativeQueueMap.length)
+          ? P.nativeQueueMap[s.pos]
+          : s.pos;
+        if (typeof mappedPos === "number" && mappedPos >= 0 && mappedPos < P.queue.length && P.queue[mappedPos] === s.id) {
+          P.pos = mappedPos;
+        } else if (s.id && P.queue.includes(s.id)) {
+          const foundIdx = P.queue.indexOf(s.id);
+          if (foundIdx >= 0) P.pos = foundIdx;
+        }
+        if (s.id && s.id !== prevId) {
+          trackChanged();
+          maybeReplenishNativeWindow();
+        } else if (domPlaying !== !!s.playing) {
+          render();
+        } else {
+          paint();
+        }
+      };
+      if (usingNative()) {
+        // Sync live state immediately if playback continued while WebView was closed/recreated
+        const live = window.NativePlayer.state();
+        if (live && live.has) P.nativeState = { ...P.nativeState, ...live, updatedAt: Date.now() };
       }
-      if (s.id && s.id !== prevId) {
-        trackChanged();
-      } else if (domPlaying !== !!s.playing) {
-        render();
-      } else {
-        paint();
+      syncTickTimer();
+      refreshAudioOutputInfo(true);
+      if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+        navigator.mediaDevices.addEventListener("devicechange", () => refreshAudioOutputInfo(false));
       }
-    };
-    if (usingNative()) {
-      // Sync live state immediately if playback continued while WebView was closed/recreated
-      const live = window.NativePlayer.state();
-      if (live && live.has) P.nativeState = { ...P.nativeState, ...live, updatedAt: Date.now() };
-    }
-    syncTickTimer();
-    refreshAudioOutputInfo(true);
-    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-      navigator.mediaDevices.addEventListener("devicechange", () => refreshAudioOutputInfo(false));
-    }
-    startConnectLoops();
-    if (await loadLibrary(true)) {
-      if (usingNative() && P.nativeState.has && P.nativeState.id && trackOf(P.nativeState.id)) {
-        const saved = await call("get_player");
-        const ids = Array.isArray(saved.queue) ? saved.queue.filter(id => typeof id === "string" && trackOf(id)) : [];
-        P.queue = ids.includes(P.nativeState.id) ? ids : [P.nativeState.id];
-        P.pos = Math.max(0, P.queue.indexOf(P.nativeState.id));
-        trackChanged();
-      } else {
-        restoreQueue(await call("get_player"));
+      startConnectLoops();
+      if (await loadLibrary(true)) {
+        if (usingNative() && P.nativeState.has && P.nativeState.id && trackOf(P.nativeState.id)) {
+          const saved = await call("get_player");
+          const ids = saved && Array.isArray(saved.queue) ? saved.queue.filter(id => typeof id === "string" && trackOf(id)) : [];
+          P.queue = ids.includes(P.nativeState.id) ? ids : [P.nativeState.id];
+          P.pos = Math.max(0, P.queue.indexOf(P.nativeState.id));
+          trackChanged();
+        } else {
+          restoreQueue(await call("get_player"));
+        }
       }
-    }
-    P.ready = true;
-    if (typeof window.renderStart === "function" && typeof S !== "undefined" && S.view === "start") {
-      window.renderStart();
+      const h = window.BurdamixAndroid;
+      if (h && typeof h.consumePermissionsRefresh === "function") {
+        let grantedDuringBoot = false;
+        try { grantedDuringBoot = !!h.consumePermissionsRefresh(); } catch (e) { /* safe */ }
+        if (grantedDuringBoot) await loadLibrary(true);
+      }
+    } finally {
+      P.ready = true;
+      if (typeof S !== "undefined") {
+        if (S.view === "start" && typeof window.renderStart === "function") window.renderStart();
+        else if (S.view === "library" && typeof renderLibrary === "function") renderLibrary();
+      }
     }
   },
   open: openLibrary,
@@ -2005,10 +2179,11 @@ function applyIncomingHandoff(payload) {
   }
   if (!resolvedIds.length) return;
   const target = resolvedIds[0];
+  P.qLimit = QUEUE_PAGE;
   P.original = [...resolvedIds]; P.queue = [...resolvedIds]; P.pos = 0;
   const tr = trackOf(target);
   if (tr && !String(tr.id).startsWith("remote:") && usingNative()) {
-    window.NativePlayer.loadQueue(P.queue, 0, payload.playing !== false, Math.max(0, Math.round((payload.pos || 0) * 1000)), P.shuffle, P.repeat);
+    loadNativeWindow(payload.playing !== false, Math.max(0, Math.round((payload.pos || 0) * 1000)));
     trackChanged();
   } else if (tr) {
     startTrack(tr, 0);
